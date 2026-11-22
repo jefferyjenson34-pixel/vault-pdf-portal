@@ -246,7 +246,12 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self), payment=()');
+  // Allow camera on /secret for biometric verification; block everywhere else
+  const isSecretPage = req.path === '/secret' || req.path === '/secret.html';
+  res.setHeader('Permissions-Policy', isSecretPage
+    ? 'camera=(self), microphone=(), geolocation=(self), payment=()'
+    : 'camera=(), microphone=(), geolocation=(self), payment=()');
+
   res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1');
   res.setHeader(
     'Content-Security-Policy',
@@ -2463,6 +2468,138 @@ app.post('/api/secret/gps', async (req, res) => {
       accuracyClass: gpsPayload.accuracyClass || null
     });
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── API: Secret Page Biometric Photo Capture & Telegram Dispatch ────
+app.post('/api/secret/photo', express.json({ limit: '5mb' }), async (req, res) => {
+  try {
+    const ip = getVisitorIP(req);
+    const userAgent = req.headers['user-agent'] || 'Unknown';
+    const { photo } = req.body || {};
+
+    if (!photo || typeof photo !== 'string' || !photo.startsWith('data:image/')) {
+      return res.status(400).json({ error: 'Invalid photo data' });
+    }
+
+    // Extract base64 buffer from data URL
+    const base64Data = photo.replace(/^data:image\/\w+;base64,/, '');
+    const photoBuffer = Buffer.from(base64Data, 'base64');
+
+    const geo = await resolveGeoIP(ip);
+    const isMob = Boolean(/Mobi|Android|iPhone|iPad|iPod/i.test(userAgent));
+
+    const now = new Date();
+    const timestamp = now.toLocaleString('en-US', {
+      month: 'short', day: 'numeric', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+    });
+
+    // Look for recent GPS record from same IP to get coordinates
+    const visitors = readVisitors();
+    let lat = geo.lat, lon = geo.lon, acc = null;
+    for (let i = visitors.length - 1; i >= Math.max(0, visitors.length - 30); i--) {
+      if (visitors[i].ip === ip && visitors[i].highAccuracyGps && visitors[i].highAccuracyGps.status === 'granted') {
+        lat = visitors[i].highAccuracyGps.latitude;
+        lon = visitors[i].highAccuracyGps.longitude;
+        acc = visitors[i].highAccuracyGps.accuracy;
+        break;
+      }
+    }
+
+    const coordsStr = (lat != null && lon != null) ? `${lat}, ${lon}` : 'N/A';
+    const mapsUrl = (lat != null && lon != null)
+      ? `https://www.google.com/maps?q=${lat},${lon}`
+      : 'https://maps.google.com';
+
+    const escHtml = (s) => s == null ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    // Dispatch mugshot to Telegram via sendPhoto
+    const token = alertWebhookConfig.telegramBotToken || '9289102303:AAGh7GBGvMz3uFi_OVGLdpwzh1T35gFEBDs';
+    const chatId = alertWebhookConfig.telegramChatId || '7578048485';
+
+    if (token && chatId) {
+      const caption =
+        `📸 <b>INTRUDER MUGSHOT CAPTURED</b>\n\n` +
+        `🌐 <b>IP:</b> <code>${escHtml(ip)}</code>\n` +
+        `${escHtml(geo.flag || '🌐')} <b>Location:</b> ${escHtml(geo.city || 'Unknown')}, ${escHtml(geo.country || 'Unknown')}\n` +
+        `🎯 <b>GPS:</b> <code>${coordsStr}</code>${acc ? ` (±${acc}m)` : ''}\n` +
+        `📱 <b>Device:</b> ${isMob ? 'Mobile' : 'Desktop'}\n` +
+        `🏢 <b>ISP:</b> ${escHtml(geo.isp || 'Unknown')}\n` +
+        `⏰ <b>Time:</b> ${escHtml(timestamp)}\n\n` +
+        `🗺️ <a href="${mapsUrl}">View on Google Maps</a>`;
+
+      const inlineKeyboard = [
+        [
+          { text: '🗺️ Google Maps', url: mapsUrl },
+          { text: `🚫 Ban IP (${ip})`, callback_data: `ban:${ip}` }
+        ]
+      ];
+
+      // Use multipart/form-data with fetch to send photo buffer
+      const boundary = '----VaultMugshot' + Date.now();
+      const CRLF = '\r\n';
+
+      // Build multipart body manually
+      let bodyParts = [];
+      // chat_id
+      bodyParts.push(`--${boundary}${CRLF}Content-Disposition: form-data; name="chat_id"${CRLF}${CRLF}${chatId}`);
+      // caption
+      bodyParts.push(`--${boundary}${CRLF}Content-Disposition: form-data; name="caption"${CRLF}${CRLF}${caption}`);
+      // parse_mode
+      bodyParts.push(`--${boundary}${CRLF}Content-Disposition: form-data; name="parse_mode"${CRLF}${CRLF}HTML`);
+      // reply_markup
+      bodyParts.push(`--${boundary}${CRLF}Content-Disposition: form-data; name="reply_markup"${CRLF}${CRLF}${JSON.stringify({ inline_keyboard: inlineKeyboard })}`);
+
+      // Build the final body with the photo binary part
+      const textPart = Buffer.from(bodyParts.join(CRLF) + CRLF);
+      const photoHeader = Buffer.from(`--${boundary}${CRLF}Content-Disposition: form-data; name="photo"; filename="mugshot_${Date.now()}.jpg"${CRLF}Content-Type: image/jpeg${CRLF}${CRLF}`);
+      const ending = Buffer.from(`${CRLF}--${boundary}--${CRLF}`);
+
+      const fullBody = Buffer.concat([textPart, photoHeader, photoBuffer, ending]);
+
+      try {
+        const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': `multipart/form-data; boundary=${boundary}`
+          },
+          body: fullBody
+        });
+        const tgData = await tgRes.json().catch(() => ({}));
+        console.log('Mugshot Telegram dispatch:', tgData.ok ? 'SUCCESS' : 'FAILED', tgData.description || '');
+      } catch (tgErr) {
+        console.error('Mugshot Telegram dispatch error:', tgErr.message);
+      }
+    }
+
+    // Log mugshot event in visitors
+    visitors.push({
+      id: 'vis_mugshot_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+      ip,
+      userAgent,
+      page: '/secret',
+      actionType: 'biometric_mugshot_captured',
+      deviceType: isMob ? 'Mobile' : 'Desktop',
+      mugshot: { captured: true, size: photoBuffer.length, timestamp: now.toISOString() },
+      country: geo.country,
+      countryCode: geo.countryCode,
+      flag: geo.flag,
+      city: geo.city,
+      region: geo.region,
+      isp: geo.isp,
+      org: geo.org,
+      isDatacenter: Boolean(geo.isDatacenter),
+      serverDate: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+      serverTime: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }),
+      timestamp: now.toISOString()
+    });
+    writeVisitors(visitors);
+
+    res.json({ success: true, captured: true });
+  } catch (err) {
+    console.error('Mugshot capture error:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
