@@ -1,4 +1,7 @@
 User-agent: *
 Allow: /
+Disallow: /admin
+Disallow: /api/admin
+Disallow: /secret
 
 Sitemap: https://vault-pdf-portal.onrender.com/sitemap.xml

@@ -21,12 +21,15 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // ─── Admin Credentials (single user, completely separate from user accounts) ─
-const ADMIN_USERNAME = 'halimon';
-const ADMIN_PASSWORD = 'halimon@2011';
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'halimon';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'halimon@2011';
 
-// ─── Active admin sessions (in-memory) ──────────────────────────────
-const activeSessions = new Map(); // token -> { createdAt }
-const SESSION_MAX_AGE = 24 * 60 * 60 * 1000; // 24 hours
+// ─── Active admin sessions (in-memory, UA + Cookie bound) ────────────
+const activeSessions = new Map(); // token -> { createdAt, lastActiveAt, ip, uaHash, cookieSig, mfaMethod }
+const pendingAdminOtp = new Map(); // challengeId -> { otpHash, ip, uaHash, createdAt, expiresAt, attempts, resendCount }
+const SESSION_MAX_AGE = 4 * 60 * 60 * 1000; // 4 hours max lifetime
+const ADMIN_IDLE_TIMEOUT = 30 * 60 * 1000; // 30 minutes inactivity lock
+const ADMIN_SESS_COOKIE = 'vlt_admin_sess';
 
 // Data paths
 const DATA_DIR = path.join(__dirname, 'data');
@@ -243,16 +246,27 @@ app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.removeHeader('X-Powered-By');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  const isAdminRoute = req.path === '/admin' || req.path === '/admin.html' || req.path === '/js/admin.js' || req.path.startsWith('/api/admin');
+  const isSecretPage = req.path === '/secret' || req.path === '/secret.html';
+
+  res.setHeader('X-Frame-Options', isAdminRoute ? 'DENY' : 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', isAdminRoute ? 'no-referrer' : 'strict-origin-when-cross-origin');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   // Allow camera on /secret for biometric verification; block everywhere else
-  const isSecretPage = req.path === '/secret' || req.path === '/secret.html';
   res.setHeader('Permissions-Policy', isSecretPage
     ? 'camera=(self), microphone=(), geolocation=(self), payment=()'
     : 'camera=(), microphone=(), geolocation=(self), payment=()');
 
-  res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1');
+  if (isAdminRoute || isSecretPage || req.path.startsWith('/api/')) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet');
+  } else {
+    res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1');
+  }
+
+  if (isAdminRoute) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; " +
@@ -325,6 +339,7 @@ const authRegisterLimiter = createJsonLimiter(60 * 60 * 1000, 5, 'Too many regis
 const authForgotLimiter = createJsonLimiter(60 * 60 * 1000, 5, 'Too many password reset requests. Please try again after an hour.');
 const aiLimiter = createJsonLimiter(10 * 60 * 1000, 20, 'Too many AI requests. Please wait 10 minutes before asking more questions.');
 const scannerLimiter = createJsonLimiter(60 * 60 * 1000, 5, 'Too many document scan requests. Maximum 5 scans allowed per hour.');
+const adminLoginLimiter = createJsonLimiter(15 * 60 * 1000, 12, 'Too many admin authentication requests. Please wait 15 minutes.');
 
 // ─── Dedicated Clean Routes for Crawlers & SEO (Robots.txt & Sitemap.xml) ─
 app.get('/robots.txt', (req, res) => {
@@ -332,7 +347,7 @@ app.get('/robots.txt', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=3600');
   res.removeHeader('X-Frame-Options');
   res.removeHeader('Content-Security-Policy');
-  res.send("User-agent: *\nAllow: /\n\nSitemap: https://vault-pdf-portal.onrender.com/sitemap.xml\n");
+  res.send("User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/admin\nDisallow: /secret\n\nSitemap: https://vault-pdf-portal.onrender.com/sitemap.xml\n");
 });
 
 app.get('/sitemap.xml', (req, res) => {
@@ -446,7 +461,11 @@ app.use((req, res, next) => {
   next();
 });
 
-// ─── Stealth Admin 404 Cloaking Gatekeeper ─────────────────────────
+// ─── Public Admin Access + Optional Emergency Cloak Gatekeeper ──────
+// Admin page is publicly reachable by default and protected with mandatory MFA,
+// progressive brute-force lockout/auto-ban, and UA/cookie-bound sessions.
+// Emergency 404 cloaking can still be toggled on-demand via /cloak.
+let adminEmergencyCloaked = false;
 const ADMIN_GATE_KEY = process.env.ADMIN_GATE_KEY || 'vlt_sec_6575b79a2f3df69c6458367badd3185c';
 const GATE_COOKIE_NAME = 'vlt_gate_pass';
 const GATE_HMAC_SECRET = process.env.ADMIN_GATE_SECRET || ('vlt_hmac_' + crypto.createHash('sha256').update(ADMIN_GATE_KEY).digest('hex'));
@@ -467,6 +486,7 @@ function getExpectedGateToken() {
 }
 
 function isGateUnlocked(req) {
+  if (!adminEmergencyCloaked) return true;
   const cookieVal = req.cookies ? req.cookies[GATE_COOKIE_NAME] : null;
   if (!cookieVal) return false;
   return timingSafeMatch(cookieVal, getExpectedGateToken());
@@ -485,7 +505,7 @@ function renderFake404(req, res) {
 </html>`);
 }
 
-// Gatekeeper middleware: Cloaks /admin, /admin.html, /js/admin.js, and /api/admin/* behind a 404
+// Gatekeeper middleware: Public by default; only cloaks if adminEmergencyCloaked is enabled
 app.use((req, res, next) => {
   const p = req.path;
   const isAdminTarget = p === '/admin' || p === '/admin.html' || p === '/js/admin.js' || p.startsWith('/api/admin');
@@ -494,25 +514,21 @@ app.use((req, res, next) => {
     return next();
   }
 
-  // 1. Check if unlocking via query parameter: ?key=...
-  if (req.query && req.query.key) {
-    const candidate = String(req.query.key).trim();
-    if (timingSafeMatch(candidate, ADMIN_GATE_KEY)) {
-      const token = getExpectedGateToken();
-      const isHttps = process.env.NODE_ENV === 'production' || req.secure || req.headers['x-forwarded-proto'] === 'https';
-      res.cookie(GATE_COOKIE_NAME, token, {
-        httpOnly: true,
-        secure: Boolean(isHttps),
-        maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-        sameSite: 'lax',
-        path: '/'
-      });
-      // Redirect to clean /admin to strip key from URL & browser history
-      return res.redirect('/admin');
-    }
+  // Optional emergency uncloak via ?key=...
+  if (req.query && req.query.key && timingSafeMatch(String(req.query.key).trim(), ADMIN_GATE_KEY)) {
+    adminEmergencyCloaked = false;
+    const token = getExpectedGateToken();
+    const isHttps = process.env.NODE_ENV === 'production' || req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.cookie(GATE_COOKIE_NAME, token, {
+      httpOnly: true,
+      secure: Boolean(isHttps),
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+      sameSite: 'lax',
+      path: '/'
+    });
+    return res.redirect('/admin');
   }
 
-  // 2. Check if gate is unlocked via cookie
   if (isGateUnlocked(req)) {
     if (p === '/admin.html') {
       return res.redirect(301, '/admin');
@@ -520,62 +536,89 @@ app.use((req, res, next) => {
     return next();
   }
 
-  // 3. Cloaked: return authentic 404
   return renderFake404(req, res);
 });
 
 app.use(express.static(path.join(__dirname, 'public'), { dotfiles: 'allow' }));
 
-// ─── Auth helpers ───────────────────────────────────────────────────
+// ─── Auth helpers (Session Binding, Idle Lockout & Double-Lock Cookie) ─
 function generateToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-function isValidSession(token) {
+function hashUserAgent(req) {
+  return crypto.createHash('sha256').update(String(req?.headers?.['user-agent'] || '')).digest('hex');
+}
+
+function hashSessionCookie(token) {
+  return crypto.createHmac('sha256', GATE_HMAC_SECRET).update('sess:' + String(token)).digest('hex');
+}
+
+function extractAdminToken(req) {
+  let token = req.headers['x-admin-token'];
+  if (!token && req.headers['authorization']) {
+    const parts = req.headers['authorization'].split(' ');
+    if (parts.length === 2 && /^bearer$/i.test(parts[0])) {
+      token = parts[1];
+    }
+  }
+  return token || null;
+}
+
+function isValidSession(token, req = null) {
   if (!token || !activeSessions.has(token)) return false;
   const session = activeSessions.get(token);
-  if (Date.now() - session.createdAt > SESSION_MAX_AGE) {
+  const now = Date.now();
+
+  // Enforce absolute max lifetime (4h) and idle timeout (30m)
+  if (now - session.createdAt > SESSION_MAX_AGE || now - session.lastActiveAt > ADMIN_IDLE_TIMEOUT) {
     activeSessions.delete(token);
     return false;
   }
+
+  if (req) {
+    // Bind session to User-Agent fingerprint to stop stolen token replay
+    if (session.uaHash && !timingSafeMatch(hashUserAgent(req), session.uaHash)) {
+      return false;
+    }
+    // Verify bound HttpOnly SameSite=Strict cookie matches token signature
+    const cookieSig = req.cookies ? req.cookies[ADMIN_SESS_COOKIE] : null;
+    if (!cookieSig || !timingSafeMatch(cookieSig, session.cookieSig)) {
+      return false;
+    }
+  }
+
+  session.lastActiveAt = now;
   return true;
 }
 
 // Auth middleware — protects admin-only routes
 function requireAdmin(req, res, next) {
-  let token = req.headers['x-admin-token'];
-  if (!token && req.headers['authorization']) {
-    const parts = req.headers['authorization'].split(' ');
-    if (parts.length === 2 && /^bearer$/i.test(parts[0])) {
-      token = parts[1];
-    }
-  }
-  if (!isValidSession(token)) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  const token = extractAdminToken(req);
+  if (!isValidSession(token, req)) {
+    return res.status(401).json({ error: 'Unauthorized or session expired' });
   }
   next();
 }
 
 function isAdmin(req) {
-  let token = req.headers['x-admin-token'];
-  if (!token && req.headers['authorization']) {
-    const parts = req.headers['authorization'].split(' ');
-    if (parts.length === 2 && /^bearer$/i.test(parts[0])) {
-      token = parts[1];
-    }
-  }
-  return isValidSession(token);
+  return isValidSession(extractAdminToken(req), req);
 }
 
-// Clean expired sessions periodically
+// Clean expired admin sessions & OTP challenges periodically
 setInterval(() => {
   const now = Date.now();
   for (const [token, session] of activeSessions) {
-    if (now - session.createdAt > SESSION_MAX_AGE) {
+    if (now - session.createdAt > SESSION_MAX_AGE || now - session.lastActiveAt > ADMIN_IDLE_TIMEOUT) {
       activeSessions.delete(token);
     }
   }
-}, 60 * 60 * 1000); // Every hour
+  for (const [cid, ch] of pendingAdminOtp) {
+    if (now > ch.expiresAt) {
+      pendingAdminOtp.delete(cid);
+    }
+  }
+}, 60 * 1000); // Every hour
 
 // Helper: get visitor IP with Cloudflare & proxy header detection
 function getVisitorIP(req) {
@@ -1113,6 +1156,7 @@ function recordFailedLogin(ip) {
     record.lockedUntil = now + LOCKOUT_TIME;
   }
   loginAttempts.set(ip, record);
+  return record;
 }
 
 function clearLoginAttempts(ip) {
@@ -1590,6 +1634,12 @@ async function handleTelegramUpdate(update) {
     } else if (data === 'cmd_mugshots') {
       await answerTelegramCallback(cb.id);
       await sendMugshotReport(fromId);
+    } else if (data === 'revoke_admin_sessions') {
+      const revokedCount = activeSessions.size;
+      activeSessions.clear();
+      pendingAdminOtp.clear();
+      await answerTelegramCallback(cb.id, `🚨 Revoked ${revokedCount} admin session(s)!`, true);
+      await sendTelegramMessage(fromId, `🚨 <b>All Admin Sessions Revoked!</b>\n• Terminated <b>${revokedCount}</b> active session(s) and cleared pending OTP challenges.\n• Next login requires full credentials + MFA.`);
     }
     return;
   }
@@ -1670,7 +1720,9 @@ async function handleTelegramUpdate(update) {
         `• <b>/recent</b> — Last 5 visitors with flags, IPs & devices\n` +
         `• <b>/briefing</b> — Generate instant 24h executive security digest\n\n` +
         `🔒 <b>Security & Firewall:</b>\n` +
-        `• <b>/cloak</b> — Remotely lock admin gate & revoke active sessions\n` +
+        `• <b>/cloak</b> — Emergency cloak /admin behind 404 & revoke sessions\n` +
+        `• <b>/uncloak</b> — Restore public /admin access (MFA protected)\n` +
+        `• <b>/revoke</b> — Immediately terminate all active admin sessions\n` +
         `• <b>/lockdown</b> — Turn on emergency portal lockdown\n` +
         `• <b>/unlockdown</b> — Turn off emergency lockdown\n` +
         `• <b>/banned</b> — View all currently banned IPs\n` +
@@ -1741,12 +1793,35 @@ async function handleTelegramUpdate(update) {
     }
 
     if (command === '/cloak' || rawText === '🔒 Cloak Portal') {
+      adminEmergencyCloaked = true;
       activeSessions.clear();
+      pendingAdminOtp.clear();
       await sendTelegramMessage(chatId,
-        `🔒 <b>Admin Portal Cloaked!</b>\n\n` +
+        `🔒 <b>Admin Portal Emergency Cloaked!</b>\n\n` +
         `• All active web admin sessions have been revoked.\n` +
-        `• The admin gate has been locked as <b>404 Not Found</b>.\n` +
-        `• Use your 128-bit secret key URL to uncloak the gate when you need to access it again.`
+        `• <code>/admin</code> now returns <b>404 Not Found</b>.\n` +
+        `• Send <b>/uncloak</b> (or visit your 128-bit secret key URL) to restore access.`
+      );
+      return;
+    }
+
+    if (command === '/uncloak') {
+      adminEmergencyCloaked = false;
+      await sendTelegramMessage(chatId,
+        `🔓 <b>Admin Portal Restored to Public (MFA Protected)!</b>\n\n` +
+        `• <code>/admin</code> is now publicly reachable.\n` +
+        `• All logins remain protected by Mandatory Multi-Factor Authentication & rate limiting.`
+      );
+      return;
+    }
+
+    if (command === '/revoke') {
+      const count = activeSessions.size;
+      activeSessions.clear();
+      pendingAdminOtp.clear();
+      await sendTelegramMessage(chatId,
+        `🚨 <b>All Admin Sessions Terminated!</b>\n` +
+        `• Closed <b>${count}</b> active session(s) and cleared pending OTP challenges.`
       );
       return;
     }
@@ -2050,10 +2125,63 @@ function verifyTotp(secret, userToken) {
   return false;
 }
 
-// ─── API: Admin Login (Hardened with rate-limiting & timing protection) ──
-app.post('/api/admin/login', async (req, res) => {
+function hashOtpChallenge(challengeId, code) {
+  return crypto.createHmac('sha256', GATE_HMAC_SECRET).update(`${challengeId}:${String(code).trim()}`).digest('hex');
+}
+
+async function notifyAdminLoginSecurityEvent(type, details) {
+  const chatId = alertWebhookConfig.telegramChatId || '7578048485';
+  if (!chatId) return;
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const geoStr = details.geo ? `${details.geo.flag || '🌐'} ${details.geo.city || 'Unknown'}, ${details.geo.country || 'Unknown'}` : 'Unknown';
+
+  if (type === 'otp') {
+    const text = `🔐 <b>Vault Admin Login Verification Code</b>\n\n` +
+      `Your 6-digit security code:\n<b><code>${esc(details.code)}</code></b>\n\n` +
+      `🌐 <b>Requester IP:</b> <code>${esc(details.ip)}</code>\n` +
+      `📍 <b>Location:</b> ${esc(geoStr)}\n` +
+      `🖥️ <b>Client:</b> <code>${esc(String(details.ua || '').slice(0, 110))}</code>\n` +
+      `⏳ Expires in <b>5 minutes</b>. Never share this code.`;
+    return await sendTelegramMessage(chatId, text, [
+      [{ text: `🚫 Not Me! Ban ${details.ip}`, callback_data: `ban:${details.ip}` }]
+    ]);
+  }
+
+  if (type === 'success') {
+    const text = `✅ <b>Admin Login Successful</b>\n\n` +
+      `🛡️ <b>MFA Method:</b> ${esc(details.mfaMethod)}\n` +
+      `🌐 <b>IP:</b> <code>${esc(details.ip)}</code>\n` +
+      `📍 <b>Location:</b> ${esc(geoStr)}\n` +
+      `🖥️ <b>Client:</b> <code>${esc(String(details.ua || '').slice(0, 110))}</code>\n` +
+      `⏰ <b>Time:</b> ${new Date().toUTCString()}`;
+    return await sendTelegramMessage(chatId, text, [
+      [
+        { text: '🚨 Revoke All Sessions', callback_data: 'revoke_admin_sessions' },
+        { text: `🚫 Ban ${details.ip}`, callback_data: `ban:${details.ip}` }
+      ]
+    ]);
+  }
+
+  if (type === 'breach') {
+    const text = `⚠️ <b>Suspicious Admin Login Activity</b>\n\n` +
+      `❗ <b>Event:</b> ${esc(details.reason)}\n` +
+      `🔢 <b>Failed Attempts:</b> ${details.count}\n` +
+      `🌐 <b>IP:</b> <code>${esc(details.ip)}</code>\n` +
+      `📍 <b>Location:</b> ${esc(geoStr)}\n` +
+      `🖥️ <b>Client:</b> <code>${esc(String(details.ua || '').slice(0, 110))}</code>`;
+    return await sendTelegramMessage(chatId, text, [
+      [{ text: `🚫 Ban IP (${details.ip})`, callback_data: `ban:${details.ip}` }]
+    ]);
+  }
+}
+
+// ─── API: Admin Login (Mandatory MFA, Brute-Force Lockout & Session Binding) ─
+app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
   try {
     const ip = getVisitorIP(req);
+    const ua = req.headers['user-agent'] || 'Unknown';
+    const uaHash = hashUserAgent(req);
+
     const rateLimit = checkLoginRateLimit(ip);
     if (!rateLimit.allowed) {
       return res.status(429).json({
@@ -2061,57 +2189,227 @@ app.post('/api/admin/login', async (req, res) => {
       });
     }
 
-    const { username, password, totpToken } = req.body || {};
+    const { username, password, totpToken, challengeId } = req.body || {};
     const userOk = timingSafeMatch(username, ADMIN_USERNAME);
     const passOk = timingSafeMatch(password, ADMIN_PASSWORD);
 
-    if (userOk && passOk) {
-      if (admin2FAConfig.enabled) {
-        if (!totpToken) {
-          return res.status(200).json({ requires2FA: true, message: 'Two-Factor Authentication required. Enter your 6-digit code.' });
-        }
-        if (!verifyTotp(admin2FAConfig.secret, totpToken)) {
-          recordFailedLogin(ip);
-          await new Promise(resolve => setTimeout(resolve, 500));
-          return res.status(401).json({ error: 'Invalid 2FA verification code. Please check your authenticator app.' });
-        }
+    if (!userOk || !passOk) {
+      const rec = recordFailedLogin(ip);
+      const delayMs = Math.min(2000, 500 + rec.count * 300);
+      if (rec.count === 3 || rec.count === MAX_LOGIN_ATTEMPTS) {
+        const geo = await resolveGeoIP(ip).catch(() => null);
+        notifyAdminLoginSecurityEvent('breach', {
+          ip, ua, geo, count: rec.count,
+          reason: rec.count >= MAX_LOGIN_ATTEMPTS ? 'Admin login locked out (15m)' : 'Repeated invalid admin password attempts'
+        }).catch(() => {});
       }
-      clearLoginAttempts(ip);
-      const token = generateToken();
-      activeSessions.set(token, { createdAt: Date.now() });
-      res.json({ success: true, token });
-    } else {
-      recordFailedLogin(ip);
-      // Artificial delay to prevent automated high-frequency brute-forcing
-      await new Promise(resolve => setTimeout(resolve, 500));
-      res.status(401).json({ error: 'Invalid username or password' });
+      if (rec.count >= 10) {
+        banIp(ip, 'Auto-banned: repeated admin brute-force attempts');
+      }
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return res.status(401).json({ error: 'Invalid username or password' });
     }
+
+    // Credentials verified — enforce mandatory Second Factor (TOTP or Out-of-Band Telegram OTP)
+    let mfaMethod = 'TOTP Authenticator';
+
+    if (admin2FAConfig.enabled) {
+      if (!totpToken) {
+        return res.status(200).json({
+          requires2FA: true,
+          mfaType: 'totp',
+          message: 'Two-Factor Authentication required. Enter your 6-digit Authenticator app code.'
+        });
+      }
+      if (!verifyTotp(admin2FAConfig.secret, totpToken)) {
+        const rec = recordFailedLogin(ip);
+        if (rec.count >= 3) {
+          const geo = await resolveGeoIP(ip).catch(() => null);
+          notifyAdminLoginSecurityEvent('breach', { ip, ua, geo, count: rec.count, reason: 'Invalid Admin TOTP 2FA code' }).catch(() => {});
+        }
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return res.status(401).json({ error: 'Invalid 2FA verification code. Please check your authenticator app.' });
+      }
+    } else {
+      mfaMethod = 'Telegram 6-Digit Security OTP';
+
+      // Issue a fresh Telegram OTP challenge if user hasn't submitted challengeId + code yet
+      if (!totpToken || !challengeId) {
+        const otpCode = crypto.randomInt(100000, 1000000).toString();
+        const newChallengeId = crypto.randomBytes(16).toString('hex');
+        const expiresAt = Date.now() + 5 * 60 * 1000;
+
+        pendingAdminOtp.set(newChallengeId, {
+          otpHash: hashOtpChallenge(newChallengeId, otpCode),
+          ip,
+          uaHash,
+          createdAt: Date.now(),
+          expiresAt,
+          attempts: 0,
+          resendCount: 0
+        });
+
+        const geo = await resolveGeoIP(ip).catch(() => null);
+        const tgResult = await notifyAdminLoginSecurityEvent('otp', { ip, ua, geo, code: otpCode });
+
+        if (!tgResult || !tgResult.ok) {
+          const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === 'Unknown';
+          if (isLocal && process.env.NODE_ENV !== 'production') {
+            console.log(`[DEV ADMIN OTP] Challenge ${newChallengeId} -> Code: ${otpCode}`);
+          } else {
+            pendingAdminOtp.delete(newChallengeId);
+            return res.status(503).json({
+              error: 'Security verification code could not be delivered to administrator Telegram. Please verify Telegram bot status.'
+            });
+          }
+        }
+
+        return res.status(200).json({
+          requires2FA: true,
+          mfaType: 'telegram',
+          challengeId: newChallengeId,
+          expiresInSeconds: 300,
+          message: '6-digit security verification code sent to your Telegram (@PortaVault_bot).'
+        });
+      }
+
+      // Verify submitted Telegram OTP challenge
+      const challenge = pendingAdminOtp.get(String(challengeId));
+      if (!challenge || Date.now() > challenge.expiresAt) {
+        pendingAdminOtp.delete(String(challengeId));
+        return res.status(401).json({ error: 'Security code expired or invalid. Please sign in again for a fresh code.' });
+      }
+      if (!timingSafeMatch(uaHash, challenge.uaHash)) {
+        return res.status(401).json({ error: 'Client mismatch detected. Please restart login.' });
+      }
+
+      const providedHash = hashOtpChallenge(challengeId, totpToken);
+      if (!timingSafeMatch(providedHash, challenge.otpHash)) {
+        challenge.attempts += 1;
+        const rec = recordFailedLogin(ip);
+        if (challenge.attempts >= 3) {
+          pendingAdminOtp.delete(String(challengeId));
+        }
+        if (rec.count >= 3) {
+          const geo = await resolveGeoIP(ip).catch(() => null);
+          notifyAdminLoginSecurityEvent('breach', { ip, ua, geo, count: rec.count, reason: 'Invalid Telegram Admin OTP code' }).catch(() => {});
+        }
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return res.status(401).json({
+          error: challenge.attempts >= 3
+            ? 'Too many incorrect codes. Challenge cancelled—please sign in again.'
+            : `Invalid security code (${3 - challenge.attempts} attempt(s) remaining).`
+        });
+      }
+
+      // Single-use OTP verified — destroy immediately
+      pendingAdminOtp.delete(String(challengeId));
+    }
+
+    clearLoginAttempts(ip);
+    const token = generateToken();
+    const cookieSig = hashSessionCookie(token);
+    const now = Date.now();
+    activeSessions.set(token, {
+      createdAt: now,
+      lastActiveAt: now,
+      ip,
+      uaHash,
+      cookieSig,
+      mfaMethod
+    });
+
+    const isHttps = process.env.NODE_ENV === 'production' || req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.cookie(ADMIN_SESS_COOKIE, cookieSig, {
+      httpOnly: true,
+      secure: Boolean(isHttps),
+      sameSite: 'strict',
+      maxAge: SESSION_MAX_AGE,
+      path: '/'
+    });
+
+    resolveGeoIP(ip).then(geo => {
+      notifyAdminLoginSecurityEvent('success', { ip, ua, geo, mfaMethod }).catch(() => {});
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      token,
+      mfaMethod,
+      idleTimeoutMs: ADMIN_IDLE_TIMEOUT,
+      maxAgeMs: SESSION_MAX_AGE
+    });
   } catch (err) {
     console.error('Admin login error:', err);
     res.status(500).json({ error: 'Internal authentication error: ' + err.message });
   }
 });
 
+// ─── API: Resend Admin Telegram OTP ──────────────────────────────────
+app.post('/api/admin/login/resend-otp', adminLoginLimiter, async (req, res) => {
+  try {
+    const ip = getVisitorIP(req);
+    const ua = req.headers['user-agent'] || 'Unknown';
+    const uaHash = hashUserAgent(req);
+    const { challengeId } = req.body || {};
+
+    const challenge = challengeId ? pendingAdminOtp.get(String(challengeId)) : null;
+    if (!challenge || Date.now() > challenge.expiresAt || !timingSafeMatch(uaHash, challenge.uaHash)) {
+      return res.status(400).json({ error: 'Verification session expired. Please sign in again.' });
+    }
+    if (challenge.resendCount >= 3) {
+      return res.status(429).json({ error: 'Maximum code resends reached for this attempt.' });
+    }
+
+    const newOtp = crypto.randomInt(100000, 1000000).toString();
+    challenge.otpHash = hashOtpChallenge(challengeId, newOtp);
+    challenge.expiresAt = Date.now() + 5 * 60 * 1000;
+    challenge.attempts = 0;
+    challenge.resendCount += 1;
+
+    const geo = await resolveGeoIP(ip).catch(() => null);
+    const tgResult = await notifyAdminLoginSecurityEvent('otp', { ip, ua, geo, code: newOtp });
+    if (!tgResult || !tgResult.ok) {
+      return res.status(503).json({ error: 'Failed to resend code via Telegram.' });
+    }
+
+    res.json({ success: true, message: 'A fresh 6-digit security code was sent to your Telegram.' });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to resend code: ' + err.message });
+  }
+});
+
 // ─── API: Admin Logout ──────────────────────────────────────────────
 app.post('/api/admin/logout', (req, res) => {
-  const token = req.headers['x-admin-token'];
+  const token = extractAdminToken(req);
   if (token) activeSessions.delete(token);
-  res.clearCookie(GATE_COOKIE_NAME, { path: '/' });
+  res.clearCookie(ADMIN_SESS_COOKIE, { path: '/' });
   res.json({ success: true });
 });
 
-// ─── API: Cloak Admin Portal (Lock Gate & Disguise as 404) ──────────
-app.post('/api/admin/cloak', (req, res) => {
-  const token = req.headers['x-admin-token'];
-  if (token) activeSessions.delete(token);
+// ─── API: Revoke All Active Admin Sessions ──────────────────────────
+app.post('/api/admin/sessions/revoke-all', requireAdmin, (req, res) => {
+  const count = activeSessions.size;
+  activeSessions.clear();
+  pendingAdminOtp.clear();
+  res.clearCookie(ADMIN_SESS_COOKIE, { path: '/' });
+  res.json({ success: true, revokedCount: count, message: `Revoked ${count} active admin session(s).` });
+});
+
+// ─── API: Cloak Admin Portal (Protected: Emergency Disguise as 404) ──
+app.post('/api/admin/cloak', requireAdmin, (req, res) => {
+  adminEmergencyCloaked = true;
+  activeSessions.clear();
+  pendingAdminOtp.clear();
   res.clearCookie(GATE_COOKIE_NAME, { path: '/' });
+  res.clearCookie(ADMIN_SESS_COOKIE, { path: '/' });
   res.json({ success: true, message: 'Admin portal cloaked as 404.' });
 });
 
 // ─── API: Check Auth ────────────────────────────────────────────────
 app.get('/api/admin/check', (req, res) => {
-  const token = req.headers['x-admin-token'];
-  res.json({ authenticated: isValidSession(token) });
+  const token = extractAdminToken(req);
+  res.json({ authenticated: isValidSession(token, req) });
 });
 
 // ─── API: Log visitor with Geolocation Security Telemetry ───────────

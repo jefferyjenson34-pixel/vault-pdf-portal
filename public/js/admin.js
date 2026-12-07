@@ -5,16 +5,30 @@
 (function () {
   'use strict';
 
-  // ─── Auth State ──────────────────────────────────────────────
-  let adminToken = localStorage.getItem('vault_admin_token') || null;
+  // ─── Auth State (Ephemeral sessionStorage + HttpOnly Bound Cookie) ─
+  try { localStorage.removeItem('vault_admin_token'); } catch (_) {}
+  let adminToken = sessionStorage.getItem('vault_admin_token') || null;
+  let pendingChallengeId = null;
+  let pendingMfaType = null;
 
-  function getAuthHeaders() {
-    return { 'X-Admin-Token': adminToken };
+  function clearAdminAuth() {
+    adminToken = null;
+    try { sessionStorage.removeItem('vault_admin_token'); } catch (_) {}
+    try { localStorage.removeItem('vault_admin_token'); } catch (_) {}
   }
 
-  function authFetch(url, options = {}) {
+  function getAuthHeaders() {
+    return adminToken ? { 'X-Admin-Token': adminToken } : {};
+  }
+
+  async function authFetch(url, options = {}) {
     options.headers = { ...options.headers, ...getAuthHeaders() };
-    return fetch(url, options);
+    const res = await fetch(url, options);
+    if (res.status === 401 && url !== '/api/admin/check') {
+      clearAdminAuth();
+      showLogin('Session expired or revoked. Please verify your credentials again.');
+    }
+    return res;
   }
 
   // ─── Toast notifications ─────────────────────────────────────
@@ -97,9 +111,42 @@
   }
 
   // ─── Login / Logout ──────────────────────────────────────────
-  function showLogin() {
+  function resetMfaStep() {
+    pendingChallengeId = null;
+    pendingMfaType = null;
+    const credGroup = document.getElementById('login-credentials-group');
+    const totpField = document.getElementById('login-totp-field');
+    const totpInput = document.getElementById('login-totp');
+    const mfaNotice = document.getElementById('login-mfa-notice');
+    const resendBtn = document.getElementById('btn-resend-admin-otp');
+    const loginBtn = document.getElementById('login-btn');
+
+    if (credGroup) credGroup.style.display = 'block';
+    if (totpField) totpField.style.display = 'none';
+    if (mfaNotice) mfaNotice.style.display = 'none';
+    if (resendBtn) resendBtn.style.display = 'none';
+    if (totpInput) {
+      totpInput.value = '';
+      totpInput.required = false;
+    }
+    if (loginBtn) {
+      loginBtn.disabled = false;
+      loginBtn.querySelector('span').textContent = 'Sign In';
+    }
+  }
+
+  function showLogin(reasonMessage = '') {
     document.getElementById('login-overlay').style.display = 'flex';
     document.getElementById('admin-dashboard').style.display = 'none';
+    resetMfaStep();
+    const errorEl = document.getElementById('login-error');
+    const errorText = document.getElementById('login-error-text');
+    if (reasonMessage && errorEl && errorText) {
+      errorText.textContent = reasonMessage;
+      errorEl.style.display = 'flex';
+    } else if (errorEl) {
+      errorEl.style.display = 'none';
+    }
   }
 
   function showDashboard() {
@@ -122,8 +169,7 @@
       if (data.authenticated) {
         showDashboard();
       } else {
-        adminToken = null;
-        localStorage.removeItem('vault_admin_token');
+        clearAdminAuth();
         showLogin();
       }
     } catch {
@@ -136,23 +182,66 @@
     const errorEl = document.getElementById('login-error');
     const errorText = document.getElementById('login-error-text');
     const loginBtn = document.getElementById('login-btn');
+    const credGroup = document.getElementById('login-credentials-group');
     const totpField = document.getElementById('login-totp-field');
     const totpInput = document.getElementById('login-totp');
+    const totpLabel = document.getElementById('login-totp-label');
+    const mfaNotice = document.getElementById('login-mfa-notice');
+    const mfaNoticeText = document.getElementById('login-mfa-notice-text');
+    const resendBtn = document.getElementById('btn-resend-admin-otp');
+    const backBtn = document.getElementById('btn-mfa-back');
+
+    if (backBtn) {
+      backBtn.addEventListener('click', () => {
+        resetMfaStep();
+        if (errorEl) errorEl.style.display = 'none';
+      });
+    }
+
+    if (resendBtn) {
+      resendBtn.addEventListener('click', async () => {
+        if (!pendingChallengeId) return;
+        resendBtn.disabled = true;
+        resendBtn.textContent = 'Sending...';
+        try {
+          const res = await fetch('/api/admin/login/resend-otp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ challengeId: pendingChallengeId })
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            if (mfaNoticeText) mfaNoticeText.textContent = data.message || 'Fresh code sent to your Telegram.';
+            if (errorEl) errorEl.style.display = 'none';
+          } else if (errorEl && errorText) {
+            errorText.textContent = data.error || 'Could not resend code.';
+            errorEl.style.display = 'flex';
+          }
+        } catch {
+          if (errorEl && errorText) {
+            errorText.textContent = 'Network error resending code.';
+            errorEl.style.display = 'flex';
+          }
+        } finally {
+          resendBtn.disabled = false;
+          resendBtn.textContent = 'Resend Telegram Code';
+        }
+      });
+    }
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errorEl.style.display = 'none';
       loginBtn.disabled = true;
-      loginBtn.querySelector('span').textContent = 'Signing in...';
+      loginBtn.querySelector('span').textContent = pendingMfaType ? 'Verifying Code...' : 'Verifying Credentials...';
 
       const username = document.getElementById('login-username').value.trim();
       const password = document.getElementById('login-password').value;
       const totpToken = totpInput ? totpInput.value.trim() : '';
 
       const payload = { username, password };
-      if (totpToken) {
-        payload.totpToken = totpToken;
-      }
+      if (totpToken) payload.totpToken = totpToken;
+      if (pendingChallengeId) payload.challengeId = pendingChallengeId;
 
       try {
         const res = await fetch('/api/admin/login', {
@@ -163,17 +252,32 @@
 
         const data = await res.json();
 
-        // 2FA Challenge required
+        // Step 2 MFA Challenge required (Telegram OTP or Authenticator TOTP)
         if (data.requires2FA) {
+          pendingChallengeId = data.challengeId || null;
+          pendingMfaType = data.mfaType || 'totp';
+
+          if (credGroup) credGroup.style.display = 'none';
+          if (mfaNotice && mfaNoticeText) {
+            mfaNoticeText.textContent = data.message || 'Enter your 6-digit verification code.';
+            mfaNotice.style.display = 'flex';
+          }
+          if (totpLabel) {
+            totpLabel.textContent = pendingMfaType === 'telegram'
+              ? 'Telegram 6-Digit Security Code'
+              : 'Authenticator 6-Digit Code';
+          }
+          if (resendBtn) {
+            resendBtn.style.display = pendingMfaType === 'telegram' ? 'inline-block' : 'none';
+          }
           if (totpField) {
             totpField.style.display = 'block';
             if (totpInput) {
+              totpInput.value = '';
               totpInput.required = true;
               totpInput.focus();
             }
           }
-          errorText.textContent = data.message || 'Two-Factor Authentication required. Enter your 6-digit code.';
-          errorEl.style.display = 'flex';
           loginBtn.disabled = false;
           loginBtn.querySelector('span').textContent = 'Verify Code & Sign In';
           return;
@@ -181,16 +285,11 @@
 
         if (res.ok && data.success) {
           adminToken = data.token;
-          localStorage.setItem('vault_admin_token', adminToken);
-          if (totpField) {
-            totpField.style.display = 'none';
-            if (totpInput) {
-              totpInput.value = '';
-              totpInput.required = false;
-            }
-          }
+          sessionStorage.setItem('vault_admin_token', adminToken);
+          try { localStorage.removeItem('vault_admin_token'); } catch (_) {}
+          resetMfaStep();
           showDashboard();
-          showToast('Welcome back, admin!', 'success');
+          showToast(`Signed in securely (${data.mfaMethod || 'MFA Verified'})`, 'success');
         } else {
           errorText.textContent = data.error || 'Invalid credentials';
           errorEl.style.display = 'flex';
@@ -198,7 +297,6 @@
             totpInput.value = '';
             totpInput.focus();
           }
-          // Shake animation
           form.style.animation = 'none';
           form.offsetHeight; // Trigger reflow
           form.style.animation = 'shake 0.4s ease';
@@ -220,24 +318,22 @@
         try {
           await authFetch('/api/admin/logout', { method: 'POST' });
         } catch { /* ignore */ }
-        adminToken = null;
-        localStorage.removeItem('vault_admin_token');
+        clearAdminAuth();
         showLogin();
-        showToast('Logged out', 'success');
+        showToast('Logged out securely', 'success');
       });
     }
 
     const cloakBtn = document.getElementById('cloak-btn');
     if (cloakBtn) {
       cloakBtn.addEventListener('click', async () => {
-        if (!confirm('Cloak admin portal as 404? You will need your secret key URL to uncloak it again.')) {
+        if (!confirm('Activate Emergency 404 Cloak? /admin will return 404 until you run /uncloak in Telegram or visit your secret key URL.')) {
           return;
         }
         try {
-          await fetch('/api/admin/cloak', { method: 'POST' });
+          await authFetch('/api/admin/cloak', { method: 'POST' });
         } catch { /* ignore */ }
-        adminToken = null;
-        localStorage.removeItem('vault_admin_token');
+        clearAdminAuth();
         window.location.href = '/';
       });
     }
@@ -362,9 +458,8 @@
           if (xhr.status === 200) {
             resolve(JSON.parse(xhr.responseText));
           } else if (xhr.status === 401) {
-            adminToken = null;
-            localStorage.removeItem('vault_admin_token');
-            showLogin();
+            clearAdminAuth();
+            showLogin('Session expired or revoked. Please sign in again.');
             reject(new Error('Session expired'));
           } else {
             reject(new Error('Upload failed'));
@@ -512,9 +607,8 @@
     try {
       const res = await authFetch('/api/contacts');
       if (res.status === 401) {
-        adminToken = null;
-        localStorage.removeItem('vault_admin_token');
-        showLogin();
+        clearAdminAuth();
+        showLogin('Session expired or revoked. Please sign in again.');
         return;
       }
       const contacts = await res.json();
@@ -614,9 +708,8 @@
     try {
       const res = await authFetch('/api/pdfs/' + encodeURIComponent(filename), { method: 'DELETE' });
       if (res.status === 401) {
-        adminToken = null;
-        localStorage.removeItem('vault_admin_token');
-        showLogin();
+        clearAdminAuth();
+        showLogin('Session expired or revoked. Please sign in again.');
         return;
       }
       if (res.ok) {
@@ -1552,9 +1645,8 @@
       ]);
 
       if (resVis.status === 401) {
-        adminToken = null;
-        localStorage.removeItem('vault_admin_token');
-        showLogin();
+        clearAdminAuth();
+        showLogin('Session expired or revoked. Please sign in again.');
         return;
       }
 
