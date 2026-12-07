@@ -1587,6 +1587,9 @@ async function handleTelegramUpdate(update) {
     } else if (data === 'cmd_recent') {
       await answerTelegramCallback(cb.id);
       await sendRecentVisitors(fromId);
+    } else if (data === 'cmd_mugshots') {
+      await answerTelegramCallback(cb.id);
+      await sendMugshotReport(fromId);
     }
     return;
   }
@@ -2935,7 +2938,10 @@ app.get('/api/sound-status', (req, res) => {
 // Helper: Locate PDF file across admin uploads, client uploads, and user private uploads
 function locatePdfFile(identifier) {
   if (!identifier) return null;
-  const decoded = decodeURIComponent(identifier);
+  let decoded = identifier;
+  try {
+    decoded = decodeURIComponent(identifier);
+  } catch (_) {}
 
   // 1. Check in UPLOADS_DIR (admin & client uploads)
   let adminPath = path.join(UPLOADS_DIR, identifier);
@@ -5391,21 +5397,47 @@ app.get('/api/unlock/download', (req, res) => {
 // POST /api/documents/:id/report (Public report submission)
 app.post('/api/documents/:id/report', (req, res) => {
   const { reason, details } = req.body || {};
-  if (!reason) {
+  if (!reason || !String(reason).trim()) {
     return res.status(400).json({ error: 'Report reason is required.' });
   }
 
-  const fileInfo = locatePdfFile(req.params.id);
+  const rawId = req.params.id;
+  let decodedId = rawId;
+  try {
+    decodedId = decodeURIComponent(rawId);
+  } catch (_) {}
+
+  let fileInfo = locatePdfFile(rawId);
+
+  // Fallback: check MongoDB/JSON user documents metadata even if binary is absent on ephemeral disk
+  let fallbackUserDoc = null;
   if (!fileInfo) {
+    const userDocs = readUserDocuments();
+    fallbackUserDoc = userDocs.find(d =>
+      d.id === rawId ||
+      d.id === decodedId ||
+      d.storedFilename === rawId ||
+      d.storedFilename === decodedId ||
+      d.originalName === rawId ||
+      d.originalName === decodedId
+    );
+  }
+
+  if (!fileInfo && !fallbackUserDoc) {
     return res.status(404).json({ error: 'Document not found.' });
   }
+
+  const targetUserDoc = fileInfo?.userDoc || fallbackUserDoc;
+  const targetFilename = targetUserDoc ? targetUserDoc.storedFilename : (fileInfo?.filename || decodedId);
+  const targetOriginalName = targetUserDoc ? targetUserDoc.originalName : (fileInfo?.originalName || decodedId);
+  const targetDocumentId = targetUserDoc ? targetUserDoc.id : (fileInfo?.filename || decodedId);
 
   const reports = readReports();
   const newReport = {
     id: 'rep_' + crypto.randomBytes(8).toString('hex'),
-    documentId: req.params.id,
-    filename: fileInfo.userDoc ? fileInfo.userDoc.storedFilename : req.params.id,
-    originalName: fileInfo.originalName,
+    documentId: targetDocumentId,
+    filename: targetFilename,
+    originalName: targetOriginalName,
     reason: String(reason).trim(),
     details: String(details || '').trim(),
     ip: getVisitorIP(req),
@@ -5415,6 +5447,20 @@ app.post('/api/documents/:id/report', (req, res) => {
 
   reports.push(newReport);
   writeReports(reports);
+
+  // Non-blocking Telegram notification to admin
+  const chatId = alertWebhookConfig.telegramChatId || '7578048485';
+  if (alertWebhookConfig.enabled && chatId) {
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const tgNotice = `🚩 <b>New Public Document Report</b>\n\n` +
+      `📄 <b>File:</b> <code>${esc(newReport.originalName)}</code>\n` +
+      `⚠️ <b>Reason:</b> ${esc(newReport.reason)}\n` +
+      (newReport.details ? `📝 <b>Details:</b> ${esc(newReport.details)}\n` : '') +
+      `🌐 <b>Reporter IP:</b> <code>${esc(newReport.ip)}</code>\n` +
+      `🆔 <b>Report ID:</b> <code>${esc(newReport.id)}</code>\n\n` +
+      `Review in Admin Dashboard → <b>Reports</b> tab.`;
+    sendTelegramMessage(chatId, tgNotice).catch(() => {});
+  }
 
   res.json({
     success: true,
@@ -5443,6 +5489,16 @@ app.post('/api/admin/reports/:id/unpublish', requireAdmin, (req, res) => {
     doc.visibility = 'private';
     doc.status = 'unshared';
     writeUserDocuments(userDocs);
+  } else if (report.filename) {
+    // If it was a public file in UPLOADS_DIR, move it to PRIVATE_UPLOADS_DIR so it is unpublished from /api/pdfs
+    const safeName = path.basename(report.filename);
+    const pubPath = path.join(UPLOADS_DIR, safeName);
+    const privPath = path.join(PRIVATE_UPLOADS_DIR, safeName);
+    if (fs.existsSync(pubPath) && fs.statSync(pubPath).isFile()) {
+      try {
+        fs.renameSync(pubPath, privPath);
+      } catch (_) {}
+    }
   }
 
   report.status = 'unpublished';

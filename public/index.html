@@ -54,7 +54,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
   <!-- Unified Design Stylesheet -->
-  <link rel="stylesheet" href="/css/about.css">
+  <link rel="stylesheet" href="/css/about.css?v=2.6.0">
   <!-- Futuristic Cybernetic & Quantum UI Stylesheet -->
   <link rel="stylesheet" href="/css/futuristic.css">
   <!-- Floating AI Assistant Chatbot Stylesheet -->
@@ -1362,6 +1362,13 @@
             </svg>
             <span>New Tab</span>
           </a>
+          <button class="modal-action-btn secondary" id="modal-report-btn" title="Report This Document">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
+              <line x1="4" y1="22" x2="4" y2="15"></line>
+            </svg>
+            <span>Report</span>
+          </button>
           <a href="#" class="modal-action-btn primary" id="modal-download-btn" title="Download PDF File">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -1392,39 +1399,41 @@
   <!-- ═══════════════════════════════════════════════════════════════
        REPORT DOCUMENT MODAL
        ═══════════════════════════════════════════════════════════════ -->
-  <div class="pdf-modal-overlay" id="doc-report-modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="report-modal-title" style="display:none; align-items:center; justify-content:center;">
-    <div class="auth-card" style="max-width:500px; width:92%; margin:20px; z-index:100000; box-shadow: 0 24px 48px rgba(0,0,0,0.5);">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <div style="background:#FFEBEB; color:#D70015; padding:8px; border-radius:10px; display:flex;">
+  <div class="pdf-modal-overlay" id="doc-report-modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+    <div class="report-modal-dialog">
+      <div class="report-modal-header">
+        <div class="report-modal-title-group">
+          <div class="report-modal-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
               <line x1="4" y1="22" x2="4" y2="15"></line>
             </svg>
           </div>
           <div>
-            <h3 id="report-modal-title" style="font-size:1.25rem; font-weight:800; margin:0; color:var(--navy-950);">Report Document</h3>
+            <h3 id="report-modal-title" style="font-size:1.2rem; font-weight:800; margin:0; color:var(--navy-950);">Report Document</h3>
             <p style="font-size:0.8rem; color:var(--text-muted); margin:0;">Submit safety or copyright concern</p>
           </div>
         </div>
-        <button id="btn-close-report" style="background:none; border:none; cursor:pointer; color:var(--text-muted); padding:4px;">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <button type="button" class="modal-close-btn" id="btn-close-report" aria-label="Close report dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
         </button>
       </div>
 
-      <div style="background:var(--bg-page-subtle); padding:10px 14px; border-radius:8px; border:1px solid var(--border-subtle); margin-bottom:16px;">
-        <span style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-muted); display:block;">Target File:</span>
+      <div class="report-modal-target">
+        <span style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-muted); display:block;">Target File:</span>
         <strong id="report-modal-filename" style="color:var(--navy-900); font-size:0.92rem; word-break:break-all;">Document.pdf</strong>
       </div>
 
-      <form id="doc-report-form" class="auth-form">
+      <form id="doc-report-form" class="report-form">
         <input type="hidden" id="report-doc-id">
-        <div class="auth-field">
-          <label class="auth-label" for="report-reason-select">Violation Reason</label>
-          <select id="report-reason-select" class="auth-input" required style="padding:10px 14px;">
+        <div id="report-error-banner" class="report-error-banner" role="alert"></div>
+
+        <div class="report-field">
+          <label class="report-label" for="report-reason-select">Violation Reason</label>
+          <select id="report-reason-select" class="report-input" required>
             <option value="Copyright or Intellectual Property Violation">Copyright or Intellectual Property Violation</option>
             <option value="Inappropriate or Offensive Material">Inappropriate or Offensive Material</option>
             <option value="Malicious Content or Phishing">Malicious Content or Phishing</option>
@@ -1433,14 +1442,14 @@
           </select>
         </div>
 
-        <div class="auth-field">
-          <label class="auth-label" for="report-details-input">Additional Notes (Optional)</label>
-          <textarea id="report-details-input" class="auth-input" rows="3" placeholder="Provide extra context to help administrators review..." style="padding:10px 14px; font-family:inherit; resize:vertical;"></textarea>
+        <div class="report-field">
+          <label class="report-label" for="report-details-input">Additional Notes (Optional)</label>
+          <textarea id="report-details-input" class="report-input" rows="3" placeholder="Provide extra context to help administrators review..." style="resize:vertical;"></textarea>
         </div>
 
-        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
-          <button type="button" class="btn-action-sm" id="btn-cancel-report" style="padding:8px 16px;">Cancel</button>
-          <button type="submit" class="auth-btn-submit" id="btn-submit-report" style="width:auto; padding:8px 22px; background:#D70015; color:#FFFFFF; margin:0;">
+        <div class="report-modal-actions">
+          <button type="button" class="report-btn-cancel" id="btn-cancel-report">Cancel</button>
+          <button type="submit" class="report-btn-submit" id="btn-submit-report">
             <span>Submit Report</span>
           </button>
         </div>
@@ -1454,7 +1463,7 @@
 
 
   <!-- Scripts -->
-  <script src="/js/app.js"></script>
+  <script src="/js/app.js?v=2.6.0"></script>
   <script src="/js/futuristic.js"></script>
   <script src="/js/chatbot.js"></script>
   <script src="/js/auth-nav.js"></script>

@@ -2505,6 +2505,209 @@ img, svg {
   transform: scale(1) translateY(0);
 }
 
+/* ─── Document Report Button & Modal ─────────────────────────── */
+.doc-report-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--bg-card-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  padding: 7px 9px;
+  cursor: pointer;
+  border-radius: var(--radius-pill);
+  transition: var(--transition-smooth);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.doc-report-btn:hover {
+  background: #FFEBEB;
+  border-color: rgba(215, 0, 21, 0.35);
+  color: #D70015;
+  transform: translateY(-1px);
+}
+
+#modal-report-btn:hover {
+  background: #FFEBEB;
+  border-color: rgba(215, 0, 21, 0.35);
+  color: #D70015;
+}
+
+#doc-report-modal {
+  z-index: 10050;
+}
+
+.report-modal-dialog {
+  background: #ffffff;
+  width: 100%;
+  max-width: 500px;
+  border-radius: 20px;
+  padding: 28px;
+  box-shadow: 0 28px 60px -12px rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border-subtle);
+  transform: scale(0.95) translateY(10px);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pdf-modal-overlay.active .report-modal-dialog {
+  transform: scale(1) translateY(0);
+}
+
+.report-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.report-modal-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.report-modal-icon {
+  background: #FFEBEB;
+  color: #D70015;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.report-modal-target {
+  background: var(--bg-card-muted);
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 18px;
+}
+
+.report-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.report-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.report-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--navy-800);
+}
+
+.report-input {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  font-family: inherit;
+  font-size: 0.92rem;
+  color: var(--navy-950);
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.report-input:focus {
+  border-color: #D70015;
+  box-shadow: 0 0 0 3px rgba(215, 0, 21, 0.12);
+}
+
+.report-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.report-btn-cancel {
+  padding: 9px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card-muted);
+  color: var(--navy-800);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.report-btn-cancel:hover {
+  background: #ece8f3;
+}
+
+.report-btn-submit {
+  padding: 9px 22px;
+  border-radius: 10px;
+  border: none;
+  background: #D70015;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.15s;
+}
+
+.report-btn-submit:hover:not(:disabled) {
+  background: #b80012;
+  transform: translateY(-1px);
+}
+
+.report-btn-submit:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.report-error-banner {
+  display: none;
+  background: #FFEBEB;
+  color: #D70015;
+  border: 1px solid rgba(215, 0, 21, 0.25);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
+body.quantum-hud-mode .report-modal-dialog {
+  background: #0e162c;
+  border-color: rgba(0, 240, 255, 0.25);
+  color: #f8fafc;
+}
+
+body.quantum-hud-mode #report-modal-title,
+body.quantum-hud-mode #report-modal-filename,
+body.quantum-hud-mode .report-label {
+  color: #f8fafc;
+}
+
+body.quantum-hud-mode .report-modal-target,
+body.quantum-hud-mode .report-input {
+  background: rgba(10, 16, 31, 0.85);
+  border-color: rgba(0, 240, 255, 0.25);
+  color: #f8fafc;
+}
+
+body.quantum-hud-mode .report-btn-cancel {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+}
+
 .pdf-modal-header {
   padding: 16px 24px;
   background: #ffffff;

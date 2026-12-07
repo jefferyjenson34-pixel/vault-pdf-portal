@@ -171,6 +171,10 @@
     if (copyLinkBtn) {
       copyLinkBtn.onclick = () => copyDocumentLink(file);
     }
+    const modalReportBtn = document.getElementById('modal-report-btn');
+    if (modalReportBtn) {
+      modalReportBtn.onclick = () => openReportModal(file);
+    }
     const modalListenBtn = document.getElementById('modal-listen-btn');
     if (modalListenBtn) {
       modalListenBtn.onclick = () => {
@@ -243,23 +247,33 @@
     const docNameDisplay = document.getElementById('report-modal-filename');
     const reasonSelect = document.getElementById('report-reason-select');
     const detailsInput = document.getElementById('report-details-input');
+    const errBanner = document.getElementById('report-error-banner');
 
     if (!modal) return;
 
     if (docIdInput) docIdInput.value = file.id || file.filename;
-    if (docNameDisplay) docNameDisplay.textContent = file.originalName;
+    if (docNameDisplay) docNameDisplay.textContent = file.originalName || file.filename;
     if (reasonSelect) reasonSelect.selectedIndex = 0;
     if (detailsInput) detailsInput.value = '';
+    if (errBanner) {
+      errBanner.style.display = 'none';
+      errBanner.textContent = '';
+    }
 
-    modal.style.display = 'flex';
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
   }
 
   function closeReportModal() {
     const modal = document.getElementById('doc-report-modal');
+    const previewModal = document.getElementById('pdf-preview-modal');
     if (modal) {
-      modal.style.display = 'none';
-      document.body.style.overflow = '';
+      modal.classList.remove('active');
+      modal.setAttribute('aria-hidden', 'true');
+      if (!previewModal || !previewModal.classList.contains('active')) {
+        document.body.style.overflow = '';
+      }
     }
   }
 
@@ -269,6 +283,7 @@
     const cancelBtn = document.getElementById('btn-cancel-report');
     const form = document.getElementById('doc-report-form');
     const submitBtn = document.getElementById('btn-submit-report');
+    const errBanner = document.getElementById('report-error-banner');
 
     if (!modal) return;
 
@@ -280,7 +295,7 @@
     });
 
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && modal.style.display === 'flex') {
+      if (e.key === 'Escape' && modal.classList.contains('active')) {
         closeReportModal();
       }
     });
@@ -291,6 +306,11 @@
         const docId = document.getElementById('report-doc-id').value;
         const reason = document.getElementById('report-reason-select').value;
         const details = document.getElementById('report-details-input').value;
+
+        if (errBanner) {
+          errBanner.style.display = 'none';
+          errBanner.textContent = '';
+        }
 
         if (submitBtn) {
           submitBtn.disabled = true;
@@ -303,16 +323,28 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ reason, details })
           });
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
 
           if (res.ok) {
             closeReportModal();
             showPortalToast('Report submitted. Administrators will review this document.');
           } else {
-            alert(data.error || 'Failed to submit report.');
+            const msg = data.error || 'Failed to submit report.';
+            if (errBanner) {
+              errBanner.textContent = msg;
+              errBanner.style.display = 'block';
+            } else {
+              alert(msg);
+            }
           }
         } catch (err) {
-          alert('Network error while submitting report.');
+          const msg = 'Network error while submitting report.';
+          if (errBanner) {
+            errBanner.textContent = msg;
+            errBanner.style.display = 'block';
+          } else {
+            alert(msg);
+          }
         } finally {
           if (submitBtn) {
             submitBtn.disabled = false;
@@ -444,7 +476,7 @@
             </svg>
           </button>
 
-          <button class="doc-report-btn" title="Report this document" aria-label="Report ${escapeHtml(file.originalName)}" style="background:none; border:none; color:var(--text-muted); padding:6px 8px; cursor:pointer; border-radius:6px; display:inline-flex; align-items:center; transition:color 0.2s;">
+          <button class="doc-report-btn" title="Report this document" aria-label="Report ${escapeHtml(file.originalName)}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
               <line x1="4" y1="22" x2="4" y2="15"></line>
@@ -630,6 +662,12 @@
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
           </button>
+          <button class="doc-report-btn btn-table-report" title="Report this document" aria-label="Report ${escapeHtml(file.originalName)}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
+              <line x1="4" y1="22" x2="4" y2="15"></line>
+            </svg>
+          </button>
         </div>
       </td>
     `;
@@ -690,6 +728,14 @@
       window.location.href = '/api/download/' + encodeURIComponent(file.filename);
       setTimeout(renderDocuments, 500);
     });
+
+    const tableReportBtn = tr.querySelector('.btn-table-report');
+    if (tableReportBtn) {
+      tableReportBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openReportModal(file);
+      });
+    }
 
     return tr;
   }
