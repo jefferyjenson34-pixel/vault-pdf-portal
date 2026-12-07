@@ -6,6 +6,7 @@ const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const cookieParser = require('cookie-parser');
 const db = require('./db');
+const cloudStorage = require('./storage');
 
 // Load environment variables from .env if present (Node 20+)
 const envPath = path.join(__dirname, '.env');
@@ -410,7 +411,8 @@ app.get('/api/health', (req, res) => {
     integrityLevel: '100% Verified',
     activeCores: 8,
     memoryUsageMB: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
-    zeroKnowledgeProofs: 'Operational'
+    zeroKnowledgeProofs: 'Operational',
+    storage: cloudStorage.getStorageStatus()
   });
 });
 
@@ -1713,6 +1715,7 @@ async function handleTelegramUpdate(update) {
         const safeOriginal = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
         const storedFilename = Date.now() + '-' + Math.round(Math.random() * 1e9) + '-' + safeOriginal;
         fs.writeFileSync(path.join(UPLOADS_DIR, storedFilename), buffer);
+        await cloudStorage.uploadPdf('public/' + storedFilename, buffer);
 
         const totalStored = fs.readdirSync(UPLOADS_DIR).filter(f => f.endsWith('.pdf')).length;
 
@@ -3230,10 +3233,11 @@ app.post('/api/visitors/clear', requireAdmin, (req, res) => {
 });
 
 // ─── API: Upload PDF (admin, PROTECTED) ─────────────────────────────
-app.post('/api/upload', requireAdmin, upload.single('pdf'), (req, res) => {
+app.post('/api/upload', requireAdmin, upload.single('pdf'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No file uploaded' });
   }
+  await cloudStorage.uploadPdf('public/' + req.file.filename, req.file.path);
   res.json({
     success: true,
     file: {
@@ -3334,7 +3338,42 @@ function locatePdfFile(identifier) {
   return null;
 }
 
-// Helper: Verify whether requester is authorized to access a located PDF (fixes IDOR on private user docs)
+// Cloud-aware wrapper: restores missing PDF from R2/S3 before returning file info
+async function locatePdfFileWithCloud(identifier) {
+  const local = locatePdfFile(identifier);
+  if (local) return local;
+  if (!identifier) return null;
+
+  let decoded = identifier;
+  try {
+    decoded = decodeURIComponent(identifier);
+  } catch (_) {}
+
+  const userDocs = readUserDocuments();
+  const doc = userDocs.find(d =>
+    d.storedFilename === identifier ||
+    d.id === identifier ||
+    d.storedFilename === decoded ||
+    d.id === decoded ||
+    d.originalName === identifier ||
+    d.originalName === decoded
+  );
+  if (doc) {
+    const privPath = path.join(PRIVATE_UPLOADS_DIR, doc.storedFilename);
+    await cloudStorage.downloadPdfIfMissing('private/' + doc.storedFilename, privPath);
+    const hydrated = locatePdfFile(identifier);
+    if (hydrated) return hydrated;
+  }
+
+  const baseName = path.basename(decoded);
+  if (baseName) {
+    await cloudStorage.downloadPdfIfMissing('public/' + baseName, path.join(UPLOADS_DIR, baseName));
+    const hydratedPublic = locatePdfFile(identifier);
+    if (hydratedPublic) return hydratedPublic;
+  }
+
+  return null;
+}
 function canAccessPdfFile(req, fileInfo) {
   if (!fileInfo) return false;
   if (!fileInfo.isUserDoc || fileInfo.isPublic) return true;
@@ -3406,8 +3445,8 @@ app.get('/api/pdfs', (req, res) => {
 });
 
 // ─── API: Delete PDF (admin, PROTECTED) ─────────────────────────────
-app.delete('/api/pdfs/:filename', requireAdmin, (req, res) => {
-  const fileInfo = locatePdfFile(req.params.filename);
+app.delete('/api/pdfs/:filename', requireAdmin, async (req, res) => {
+  const fileInfo = await locatePdfFileWithCloud(req.params.filename);
   if (!fileInfo) {
     return res.status(404).json({ error: 'File not found' });
   }
@@ -3416,6 +3455,9 @@ app.delete('/api/pdfs/:filename', requireAdmin, (req, res) => {
     let docs = readUserDocuments();
     docs = docs.filter(d => d.id !== fileInfo.userDoc.id && d.storedFilename !== req.params.filename);
     writeUserDocuments(docs);
+    await cloudStorage.deletePdf('private/' + path.basename(fileInfo.filename));
+  } else {
+    await cloudStorage.deletePdf('public/' + path.basename(fileInfo.filename));
   }
 
   if (fs.existsSync(fileInfo.filePath)) {
@@ -3425,8 +3467,8 @@ app.delete('/api/pdfs/:filename', requireAdmin, (req, res) => {
 });
 
 // ─── API: Download PDF (public, logs IP, tracks count) ──────────────
-app.get('/api/download/:filename', (req, res) => {
-  const fileInfo = locatePdfFile(req.params.filename);
+app.get('/api/download/:filename', async (req, res) => {
+  const fileInfo = await locatePdfFileWithCloud(req.params.filename);
   if (!fileInfo) {
     return res.status(404).json({ error: 'File not found' });
   }
@@ -4034,8 +4076,8 @@ app.get('/api/stats', requireAdmin, (req, res) => {
 });
 
 // ─── API: Preview PDF (public, serves PDF inline) ───────────────────
-app.get('/api/preview/:filename', (req, res) => {
-  const fileInfo = locatePdfFile(req.params.filename);
+app.get('/api/preview/:filename', async (req, res) => {
+  const fileInfo = await locatePdfFileWithCloud(req.params.filename);
   if (!fileInfo) {
     return res.status(404).json({ error: 'File not found' });
   }
@@ -4090,7 +4132,7 @@ app.get('/api/pdf/audio-content/:filename', async (req, res) => {
       });
     }
 
-    const fileInfo = locatePdfFile(req.params.filename);
+    const fileInfo = await locatePdfFileWithCloud(req.params.filename);
     if (!fileInfo) {
       return res.status(404).json({ error: 'Document not found' });
     }
@@ -4277,7 +4319,7 @@ app.get('/api/pdf/download-text/:filename', async (req, res) => {
       return res.send(fullContent);
     }
 
-    const fileInfo = locatePdfFile(req.params.filename);
+    const fileInfo = await locatePdfFileWithCloud(req.params.filename);
     if (!fileInfo) {
       return res.status(404).send('Document not found');
     }
@@ -4319,7 +4361,7 @@ app.get('/api/pdf/download-text/:filename', async (req, res) => {
 // GET /api/pdf/download-audio/:filename (Download synthesized MP3 audio)
 app.get('/api/pdf/download-audio/:filename', async (req, res) => {
   try {
-    const fileInfo = locatePdfFile(req.params.filename);
+    const fileInfo = await locatePdfFileWithCloud(req.params.filename);
     if (!fileInfo) {
       return res.status(404).send('Document not found');
     }
@@ -4394,7 +4436,7 @@ app.post('/api/share/create', async (req, res) => {
     }
     const { expiresInHours, maxViews, password, allowDownload } = req.body || {};
 
-    const fileInfo = locatePdfFile(rawName);
+    const fileInfo = await locatePdfFileWithCloud(rawName);
     if (!fileInfo) {
       return res.status(404).json({ error: 'Document not found in portal storage vault.' });
     }
@@ -4634,7 +4676,7 @@ app.post('/api/share/:token/burn-view', (req, res) => {
 });
 
 // GET /api/share/:token/file -> Stream raw PDF if link is valid
-app.get('/api/share/:token/file', (req, res) => {
+app.get('/api/share/:token/file', async (req, res) => {
   try {
     const { token } = req.params;
     const vt = req.query.vt;
@@ -4662,6 +4704,8 @@ app.get('/api/share/:token/file', (req, res) => {
 
     const targetDir = link.isPrivate ? PRIVATE_UPLOADS_DIR : UPLOADS_DIR;
     const filePath = path.join(targetDir, link.filename);
+    const cloudKey = (link.isPrivate ? 'private/' : 'public/') + path.basename(link.filename);
+    await cloudStorage.downloadPdfIfMissing(cloudKey, filePath);
 
     if (!fs.existsSync(filePath)) {
       return res.status(404).send('Underlying document file not found.');
@@ -4722,7 +4766,7 @@ app.post('/api/pdf/chat', aiLimiter, async (req, res) => {
     const cleanName = path.basename(filename);
     let targetPath = null;
     if (!scannedDocsCache.has(cleanName)) {
-      const fileInfo = locatePdfFile(cleanName);
+      const fileInfo = await locatePdfFileWithCloud(cleanName);
       if (!fileInfo) {
         return res.status(404).json({ error: 'Document not found in storage vault.' });
       }
@@ -4851,7 +4895,7 @@ app.post('/api/pdf/summarize', aiLimiter, async (req, res) => {
     const cleanName = path.basename(filename);
     let targetPath = null;
     if (!scannedDocsCache.has(cleanName)) {
-      const fileInfo = locatePdfFile(cleanName);
+      const fileInfo = await locatePdfFileWithCloud(cleanName);
       if (!fileInfo) {
         return res.status(404).json({ error: 'Document not found.' });
       }
@@ -5430,10 +5474,12 @@ app.post('/api/auth/reset-password', (req, res) => {
 // ═════════════════════════════════════════════════════════════════════
 
 // POST /api/user/upload (Upload PDF, private storage, secret code generation)
-app.post('/api/user/upload', requireUser, uploadPrivate.single('pdf'), (req, res) => {
+app.post('/api/user/upload', requireUser, uploadPrivate.single('pdf'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No PDF file uploaded.' });
   }
+
+  await cloudStorage.uploadPdf('private/' + req.file.filename, req.file.path);
 
   const { category, visibility, maxDownloads, expiryDate } = req.body || {};
   const isPublic = visibility === 'public';
@@ -5558,7 +5604,7 @@ app.post('/api/user/documents/:id/revoke-code', requireUser, (req, res) => {
 });
 
 // DELETE /api/user/documents/:id (Delete document permanently)
-app.delete('/api/user/documents/:id', requireUser, (req, res) => {
+app.delete('/api/user/documents/:id', requireUser, async (req, res) => {
   let docs = readUserDocuments();
   const doc = docs.find(d => d.id === req.params.id && d.userId === req.user.userId);
   if (!doc) {
@@ -5569,6 +5615,7 @@ app.delete('/api/user/documents/:id', requireUser, (req, res) => {
   if (fs.existsSync(filePath)) {
     fs.unlinkSync(filePath);
   }
+  await cloudStorage.deletePdf('private/' + path.basename(doc.storedFilename));
 
   docs = docs.filter(d => d.id !== doc.id);
   writeUserDocuments(docs);
@@ -5644,7 +5691,7 @@ app.post('/api/unlock/verify', unlockVerifyLimiter, async (req, res) => {
 });
 
 // GET /api/unlock/download?token=... (Streams file after code verification)
-app.get('/api/unlock/download', (req, res) => {
+app.get('/api/unlock/download', async (req, res) => {
   try {
     const token = req.query.token;
     if (!token || !downloadTokens.has(token)) {
@@ -5655,6 +5702,7 @@ app.get('/api/unlock/download', (req, res) => {
     downloadTokens.delete(token);
 
     const filePath = path.join(PRIVATE_UPLOADS_DIR, tokenData.storedFilename);
+    await cloudStorage.downloadPdfIfMissing('private/' + path.basename(tokenData.storedFilename), filePath);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ error: 'Document file not found on vault server.' });
     }
@@ -5781,7 +5829,7 @@ app.get('/api/admin/reports', requireAdmin, (req, res) => {
 });
 
 // POST /api/admin/reports/:id/unpublish (Admin only: unpublish document)
-app.post('/api/admin/reports/:id/unpublish', requireAdmin, (req, res) => {
+app.post('/api/admin/reports/:id/unpublish', requireAdmin, async (req, res) => {
   const reports = readReports();
   const report = reports.find(r => r.id === req.params.id);
   if (!report) {
@@ -5800,11 +5848,13 @@ app.post('/api/admin/reports/:id/unpublish', requireAdmin, (req, res) => {
     const safeName = path.basename(report.filename);
     const pubPath = path.join(UPLOADS_DIR, safeName);
     const privPath = path.join(PRIVATE_UPLOADS_DIR, safeName);
+    await cloudStorage.downloadPdfIfMissing('public/' + safeName, pubPath);
     if (fs.existsSync(pubPath) && fs.statSync(pubPath).isFile()) {
       try {
         fs.renameSync(pubPath, privPath);
       } catch (_) {}
     }
+    await cloudStorage.movePdf('public/' + safeName, 'private/' + safeName);
   }
 
   report.status = 'unpublished';
@@ -5828,7 +5878,7 @@ app.post('/api/admin/reports/:id/dismiss', requireAdmin, (req, res) => {
 });
 
 // DELETE /api/admin/reports/:id/delete-file (Admin only: delete reported file completely)
-app.delete('/api/admin/reports/:id/delete-file', requireAdmin, (req, res) => {
+app.delete('/api/admin/reports/:id/delete-file', requireAdmin, async (req, res) => {
   const reports = readReports();
   const report = reports.find(r => r.id === req.params.id);
   if (!report) {
@@ -5841,14 +5891,19 @@ app.delete('/api/admin/reports/:id/delete-file', requireAdmin, (req, res) => {
   if (doc) {
     const privPath = path.join(PRIVATE_UPLOADS_DIR, doc.storedFilename);
     if (fs.existsSync(privPath)) fs.unlinkSync(privPath);
+    await cloudStorage.deletePdf('private/' + path.basename(doc.storedFilename));
     userDocs = userDocs.filter(d => d.id !== doc.id);
     writeUserDocuments(userDocs);
   }
 
   // Delete from public uploads if legacy file
-  const pubPath = path.join(UPLOADS_DIR, report.filename);
-  if (fs.existsSync(pubPath)) {
-    fs.unlinkSync(pubPath);
+  if (report.filename) {
+    const safeName = path.basename(report.filename);
+    const pubPath = path.join(UPLOADS_DIR, safeName);
+    if (fs.existsSync(pubPath)) {
+      fs.unlinkSync(pubPath);
+    }
+    await cloudStorage.deletePdf('public/' + safeName);
   }
 
   report.status = 'deleted';
@@ -6747,7 +6802,7 @@ app.post('/api/signatures/sign', async (req, res) => {
         docSize = scanned.size;
         docBuffer = Buffer.from(scanned.fullText || filename, 'utf-8');
       } else {
-        const fileInfo = locatePdfFile(filename);
+        const fileInfo = await locatePdfFileWithCloud(filename);
         if (fileInfo && !canAccessPdfFile(req, fileInfo)) {
           return res.status(403).json({ error: 'Unauthorized to sign private document.' });
         }
@@ -7267,7 +7322,7 @@ app.post('/api/translate/document', translateLimiter, async (req, res) => {
         docTitle = scanned.originalName || filename;
         pagesToTranslate = scanned.pages || [{ pageNum: 1, text: scanned.fullText || '' }];
       } else {
-        const fileInfo = locatePdfFile(filename);
+        const fileInfo = await locatePdfFileWithCloud(filename);
         if (!fileInfo) {
           return res.status(404).json({ error: 'Document not found for translation.' });
         }
@@ -7651,6 +7706,7 @@ async function startServer() {
     console.log(`  🛡️  Security: Trust Proxy set to ${app.get('trust proxy')} hops. express-rate-limit active.`);
     console.log(`  🍃 Persistence: MongoDB Atlas cloud store active.\n`);
 
+    cloudStorage.syncPublicPdfsToDisk(UPLOADS_DIR).catch(err => console.warn('[Cloud PDF Sync Warning]:', err.message));
     setupTelegramWebhook().catch(err => console.warn('[Telegram Webhook Setup Failed]:', err.message));
     startDailyBriefingTimer();
   });
