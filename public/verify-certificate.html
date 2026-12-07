@@ -291,6 +291,23 @@
     </button>
   </div>
 
+  <!-- Cryptographic File / Bundle Tamper Verifier -->
+  <div class="search-card" style="margin-top: 14px; flex-wrap: wrap; justify-content: space-between; border-style: dashed;">
+    <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:220px;">
+      <span style="font-size:1.25rem;">📦</span>
+      <div>
+        <div style="font-size:0.88rem; font-weight:700; color:#4B3832;">Verify Downloaded PDF or Verifiable Bundle (.zip)</div>
+        <div style="font-size:0.75rem; color:#7A6A63;">Checks embedded HMAC-SHA256 seal, Ed25519 bundle signature &amp; byte-level SHA-256 integrity</div>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; gap:10px;">
+      <input type="file" id="verify-file-input" accept=".pdf,.zip,application/pdf,application/zip" style="font-size:0.82rem; max-width:220px; color:#4B3832;">
+      <button id="btn-verify-file" class="search-btn" type="button" style="background:#1A7A38;">
+        <span>Verify File</span>
+      </button>
+    </div>
+  </div>
+
   <!-- Result Container -->
   <main class="result-container" id="result-container" style="display: none;"></main>
 
@@ -298,7 +315,75 @@
     (function () {
       const input = document.getElementById('cert-id-input');
       const btn = document.getElementById('btn-verify');
+      const fileInput = document.getElementById('verify-file-input');
+      const fileBtn = document.getElementById('btn-verify-file');
       const container = document.getElementById('result-container');
+
+      if (fileBtn && fileInput) {
+        fileBtn.addEventListener('click', async () => {
+          const f = fileInput.files && fileInput.files[0];
+          if (!f) {
+            alert('Please select a .pdf or .zip Verifiable Document Bundle first.');
+            return;
+          }
+          container.style.display = 'block';
+          container.innerHTML = '<div style="text-align:center; padding:36px; color:#7A6A63;">Running cryptographic SHA-256, HMAC &amp; Ed25519 verification...</div>';
+          try {
+            const fd = new FormData();
+            fd.append('file', f);
+            const res = await fetch('/api/signatures/verify-file', { method: 'POST', body: fd });
+            const data = await res.json();
+            renderFileVerification(f.name, data);
+          } catch (err) {
+            renderFailure(f.name, err.message || 'Failed to verify uploaded file.');
+          }
+        });
+      }
+
+      function renderFileVerification(fileName, data) {
+        if (!data || !data.verified) {
+          renderFailure(fileName, (data && (data.error || data.status)) || 'Verification failed or tampering detected.');
+          return;
+        }
+        const isBundle = data.type === 'bundle';
+        const title = isBundle ? 'VERIFIABLE BUNDLE AUTHENTIC & INTACT' : 'PDF CRYPTOGRAPHIC SEAL VERIFIED';
+        const sub = isBundle
+          ? `Ed25519 signature valid • ${data.fileChecks ? data.fileChecks.length : 1} file(s) SHA-256 verified`
+          : (data.note || 'Embedded HMAC-SHA256 seal & document integrity confirmed');
+        const sha = isBundle ? (data.document && data.document.sealedPdfSha256) : data.actualSha256;
+        const sealId = isBundle
+          ? (data.forensicSeal && data.forensicSeal.sealId)
+          : (data.embeddedSeal && data.embeddedSeal.sealId) || (data.certificate && data.certificate.id) || 'VERIFIED';
+
+        container.innerHTML = `
+          <div class="verify-badge-banner is-valid">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <span style="font-size:1.4rem;">🛡️</span>
+              <div>
+                <div style="font-size:1.05rem; font-weight:700;">${title}</div>
+                <div style="font-size:0.8rem; opacity:0.85;">${escapeHtml(sub)}</div>
+              </div>
+            </div>
+            <div style="font-family:'JetBrains Mono', monospace; font-size:0.85rem; background:#EAF5ED; color:#1A7A38; border:1px solid #1A7A38; padding:4px 10px; border-radius:6px;">
+              ${escapeHtml(sealId)}
+            </div>
+          </div>
+          <div class="cert-audit-grid">
+            <div class="audit-card">
+              <div class="audit-label">📄 Uploaded File</div>
+              <div class="audit-val">${escapeHtml(fileName)}</div>
+            </div>
+            <div class="audit-card">
+              <div class="audit-label">⚙️ Verification Status</div>
+              <div class="audit-val mono">${escapeHtml(data.status || 'VERIFIED')}</div>
+            </div>
+            <div class="audit-card" style="grid-column: 1 / -1;">
+              <div class="audit-label">🔐 Verified SHA-256 Digest</div>
+              <div class="audit-val mono">${escapeHtml(sha || 'N/A')}</div>
+            </div>
+          </div>
+        `;
+      }
 
       // Check URL parameters for ?id=
       const urlParams = new URLSearchParams(window.location.search);

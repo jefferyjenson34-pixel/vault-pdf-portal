@@ -22,9 +22,11 @@
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.1",
     "google-tts-api": "^2.0.2",
+    "jszip": "^3.10.2",
     "mongoose": "^9.11.4",
     "multer": "^2.4.0",
     "nodemailer": "^10.0.13",
+    "pdf-lib": "^1.17.1",
     "pdf-parse": "^2.4.5"
   }
 }

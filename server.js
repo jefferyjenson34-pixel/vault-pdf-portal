@@ -7,6 +7,22 @@ const bcrypt = require('bcryptjs');
 const cookieParser = require('cookie-parser');
 const db = require('./db');
 const cloudStorage = require('./storage');
+const cryptoPdf = require('./cryptoPdf');
+
+// In-memory ledger of recent cryptographic PDF download seals (capped at 2000 entries)
+const vaultSealsLedger = new Map();
+function recordVaultSeal(seal) {
+  if (!seal || !seal.sealId) return;
+  vaultSealsLedger.set(seal.sealId, seal);
+  if (vaultSealsLedger.size > 2000) {
+    const oldestKey = vaultSealsLedger.keys().next().value;
+    if (oldestKey) vaultSealsLedger.delete(oldestKey);
+  }
+}
+const uploadVerifyMemory = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 }
+});
 
 // Load environment variables from .env if present (Node 20+)
 const envPath = path.join(__dirname, '.env');
@@ -3523,16 +3539,28 @@ app.get('/api/download/:filename', async (req, res) => {
     }
   }
   const isoTime = dlNow.toISOString();
-  const watermarkHash = crypto.createHash('sha256').update(ip + isoTime).digest('hex');
-  const watermarkValue = `IP:${ip}|GPS:${lat},${lon}|Time:${isoTime}|Hash:${watermarkHash}`;
+  const rawBuffer = fs.readFileSync(fileInfo.filePath);
+  const sealed = await cryptoPdf.sealAndWatermarkPdf(rawBuffer, {
+    ip,
+    lat,
+    lon,
+    timestamp: isoTime,
+    originalName: fileInfo.originalName,
+    filename: fileInfo.filename
+  });
+  recordVaultSeal(sealed.seal);
+
+  const watermarkValue = `Seal:${sealed.seal.sealId}|IP:${ip}|GPS:${lat},${lon}|Time:${isoTime}|HMAC:${sealed.seal.hmacSignature}`;
 
   res.set({
     'Content-Type': 'application/pdf',
     'Content-Disposition': `attachment; filename="${encodeURIComponent(fileInfo.originalName)}"`,
-    'Content-Length': fileInfo.size,
-    'X-Vault-Watermark': watermarkValue
+    'Content-Length': sealed.buffer.length,
+    'X-Vault-Watermark': watermarkValue,
+    'X-Vault-Seal-Id': sealed.seal.sealId,
+    'X-Vault-SHA256': sealed.seal.sealedSha256
   });
-  streamPdfSafely(fileInfo.filePath, res);
+  res.send(sealed.buffer);
 });
 
 // ─── Serve RFC 9116 security.txt ───────────────────────────────────
@@ -5731,13 +5759,23 @@ app.get('/api/unlock/download', async (req, res) => {
     });
     writeVisitors(visitors);
 
-    const stat = fs.statSync(filePath);
+    const rawBuffer = fs.readFileSync(filePath);
+    const sealed = await cryptoPdf.sealAndWatermarkPdf(rawBuffer, {
+      ip,
+      timestamp: dlNow.toISOString(),
+      originalName: tokenData.originalName,
+      filename: tokenData.storedFilename
+    });
+    recordVaultSeal(sealed.seal);
+
     res.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${encodeURIComponent(tokenData.originalName)}"`,
-      'Content-Length': stat.size
+      'Content-Length': sealed.buffer.length,
+      'X-Vault-Seal-Id': sealed.seal.sealId,
+      'X-Vault-SHA256': sealed.seal.sealedSha256
     });
-    streamPdfSafely(filePath, res);
+    res.send(sealed.buffer);
   } catch (err) {
     console.error('Unlock download error:', err);
     res.status(500).json({ error: 'Failed to stream unlocked document: ' + err.message });
@@ -6955,6 +6993,159 @@ app.get('/api/signatures/recent', (req, res) => {
       status: c.status
     }));
   res.json({ success: true, certificates: list });
+});
+
+// GET /api/crypto/public-key (Ed25519 public key for offline Verifiable Document Bundle checks)
+app.get('/api/crypto/public-key', (req, res) => {
+  const { publicKeyPem } = cryptoPdf.getEd25519KeyPair();
+  res.json({
+    success: true,
+    algorithm: 'Ed25519',
+    publicKeyPem
+  });
+});
+
+// GET /api/documents/:identifier/bundle (Download Verifiable Document Bundle .zip)
+app.get('/api/documents/:identifier/bundle', async (req, res) => {
+  try {
+    const fileInfo = await locatePdfFileWithCloud(req.params.identifier);
+    if (!fileInfo) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
+    if (!canAccessPdfFile(req, fileInfo)) {
+      return res.status(403).json({ error: 'Unauthorized to bundle private document.' });
+    }
+
+    const ip = getVisitorIP(req);
+    const geo = await resolveGeoIP(ip).catch(() => ({}));
+    const rawBuffer = fs.readFileSync(fileInfo.filePath);
+    const origSha256 = cryptoPdf.sha256Hex(rawBuffer);
+
+    // Attach latest matching signing certificate if one exists
+    const certs = Object.values(readSigningCertificates());
+    const matchingCert = certs
+      .filter(c => c.docHash === origSha256 || c.docFilename === fileInfo.filename)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] || null;
+
+    const bundle = await cryptoPdf.createVerifiableBundle(rawBuffer, {
+      ip,
+      lat: geo.lat != null ? geo.lat : 'N/A',
+      lon: geo.lon != null ? geo.lon : 'N/A',
+      timestamp: new Date().toISOString(),
+      originalName: fileInfo.originalName,
+      filename: fileInfo.filename,
+      certificate: matchingCert
+    });
+    recordVaultSeal(bundle.seal);
+
+    const baseSafe = (fileInfo.originalName || 'document')
+      .replace(/\.pdf$/i, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    res.set({
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${baseSafe}-verifiable-bundle.zip"`,
+      'Content-Length': bundle.zipBuffer.length,
+      'X-Vault-Bundle-Id': bundle.bundleId,
+      'X-Vault-Seal-Id': bundle.seal.sealId
+    });
+    res.send(bundle.zipBuffer);
+  } catch (err) {
+    console.error('Bundle generation error:', err);
+    res.status(500).json({ error: 'Failed to generate verifiable bundle: ' + err.message });
+  }
+});
+
+// POST /api/signatures/verify-file (Cryptographic tamper check for uploaded PDF or .zip Bundle)
+app.post('/api/signatures/verify-file', uploadVerifyMemory.single('file'), async (req, res) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ verified: false, error: 'Please upload a PDF or Verifiable Bundle (.zip) file.' });
+    }
+
+    const buf = req.file.buffer;
+    const isZip = req.file.originalname.toLowerCase().endsWith('.zip') ||
+      (buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b);
+
+    if (isZip) {
+      const result = await cryptoPdf.verifyVerifiableBundle(buf);
+      return res.json({ type: 'bundle', ...result });
+    }
+
+    // PDF verification
+    const { actualSha256, embeddedSeal } = await cryptoPdf.inspectPdfSeal(buf);
+    const certs = Object.values(readSigningCertificates());
+    const matchingCert = certs.find(c => c.docHash === actualSha256) || null;
+    const ledgerSeal = embeddedSeal ? vaultSealsLedger.get(embeddedSeal.sealId) : null;
+
+    if (embeddedSeal && !embeddedSeal.hmacValid) {
+      return res.json({
+        type: 'pdf',
+        verified: false,
+        status: 'TAMPER_DETECTED',
+        actualSha256,
+        embeddedSeal,
+        error: 'Embedded Vault Seal HMAC signature is invalid — metadata was forged or modified.'
+      });
+    }
+
+    if (ledgerSeal && ledgerSeal.sealedSha256 !== actualSha256) {
+      return res.json({
+        type: 'pdf',
+        verified: false,
+        status: 'TAMPER_DETECTED',
+        actualSha256,
+        expectedSha256: ledgerSeal.sealedSha256,
+        embeddedSeal,
+        error: 'PDF binary SHA-256 does not match the issued Vault Seal record — document bytes were altered after download.'
+      });
+    }
+
+    if (ledgerSeal && ledgerSeal.sealedSha256 === actualSha256) {
+      return res.json({
+        type: 'pdf',
+        verified: true,
+        status: 'CRYPTOGRAPHICALLY_VERIFIED_AND_INTACT',
+        actualSha256,
+        embeddedSeal,
+        sealRecord: ledgerSeal,
+        certificate: matchingCert
+      });
+    }
+
+    if (matchingCert) {
+      return res.json({
+        type: 'pdf',
+        verified: true,
+        status: 'CRYPTOGRAPHICALLY_VERIFIED_AND_INTACT',
+        actualSha256,
+        embeddedSeal,
+        certificate: matchingCert
+      });
+    }
+
+    if (embeddedSeal && embeddedSeal.hmacValid) {
+      return res.json({
+        type: 'pdf',
+        verified: true,
+        status: 'VAULT_SEAL_VALID_METADATA_INTACT',
+        actualSha256,
+        embeddedSeal,
+        note: 'Embedded Vault HMAC-SHA256 seal is authentic. For offline byte-level verification across restarts, verify the .zip Verifiable Document Bundle.'
+      });
+    }
+
+    return res.json({
+      type: 'pdf',
+      verified: false,
+      status: 'UNVERIFIED_OR_NO_SEAL',
+      actualSha256,
+      error: 'No matching Vault Cryptographic Seal or Signing Certificate was found for this PDF.'
+    });
+  } catch (err) {
+    console.error('File verification error:', err);
+    res.status(500).json({ verified: false, error: 'Verification failed: ' + err.message });
+  }
 });
 
 

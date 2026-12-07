@@ -142,6 +142,7 @@
     const sizeEl = document.getElementById('modal-doc-size');
     const downloadsEl = document.getElementById('modal-doc-downloads');
     const downloadBtn = document.getElementById('modal-download-btn');
+    const bundleBtn = document.getElementById('modal-bundle-btn');
     const openTabBtn = document.getElementById('modal-open-tab-btn');
     const copyLinkBtn = document.getElementById('modal-copy-link-btn');
     const loader = document.getElementById('modal-loader');
@@ -166,6 +167,9 @@
         if (downloadsEl) downloadsEl.textContent = `${file.downloads} downloads`;
         updateCategoryCounts();
       };
+    }
+    if (bundleBtn) {
+      bundleBtn.href = `/api/documents/${encodeURIComponent(file.filename)}/bundle`;
     }
     if (openTabBtn) openTabBtn.href = previewUrl;
     if (copyLinkBtn) {
