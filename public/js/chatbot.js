@@ -117,7 +117,7 @@
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
           </svg>
-          <span>Memory-only chat &bull; Streaming OpenRouter &bull; Zero tracking.</span>
+          <span>Memory-only chat &bull; Intelligent AI Engine &bull; Zero tracking.</span>
         </div>
 
         <div class="vault-chat-messages" id="vault-chat-messages">
@@ -171,8 +171,8 @@
             <span>🎙️ How does Audio Reader work?</span>
             <span style="font-size:0.9rem;">&rarr;</span>
           </button>
-          <button class="vault-suggestion-chip" data-query="How does the Quantum Scanner work?">
-            <span>⚡ How does the Scanner work?</span>
+          <button class="vault-suggestion-chip" data-query="How do I report or share a public PDF?">
+            <span>🚩 Report or share a public PDF</span>
             <span style="font-size:0.9rem;">&rarr;</span>
           </button>
         </div>
@@ -356,7 +356,7 @@
               if (parsed.token) {
                 accumulatedReply += parsed.token;
                 if (botContentEl) {
-                  botContentEl.textContent = accumulatedReply;
+                  botContentEl.innerHTML = formatBotMarkdown(accumulatedReply);
                   botContentEl.appendChild(cursorSpan);
                 }
                 if (messagesContainer) {
@@ -377,7 +377,7 @@
         cursorSpan.parentNode.removeChild(cursorSpan);
       }
       if (botContentEl) {
-        botContentEl.textContent = accumulatedReply;
+        botContentEl.innerHTML = formatBotMarkdown(accumulatedReply);
       }
       conversationHistory.push({ role: 'assistant', content: accumulatedReply });
 
@@ -398,6 +398,45 @@
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
+  }
+
+  // Safe Markdown + Internal Route Link Formatter for Bot Replies
+  function formatBotMarkdown(text) {
+    if (!text) return '';
+    let safe = escapeHtml(text);
+
+    // Inline code `...`
+    safe = safe.replace(/`([^`]+)`/g, '<code>$1</code>');
+    // Bold **...**
+    safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    // Linkify internal portal routes cleanly
+    safe = safe.replace(/(^|[\s(>])(\/(?:dashboard|unlock|contact|register|login|forgot-password|about|verify-certificate\.html)(?:#[a-z-]+)?)/g,
+      '$1<a class="vault-chat-link" href="$2">$2</a>');
+
+    const lines = safe.split('\n');
+    let out = [];
+    let inList = false;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('• ') || trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+        if (!inList) {
+          out.push('<ul>');
+          inList = true;
+        }
+        out.push(`<li>${trimmed.slice(2)}</li>`);
+      } else {
+        if (inList) {
+          out.push('</ul>');
+          inList = false;
+        }
+        if (trimmed.length > 0) {
+          out.push(`<p>${trimmed}</p>`);
+        }
+      }
+    }
+    if (inList) out.push('</ul>');
+    return out.join('');
   }
 
   // ─── Global Window Interface for External Buttons & Links ───

@@ -4469,37 +4469,13 @@ INSTRUCTIONS:
 
     messages.push({ role: 'user', content: String(question).slice(0, 1000) });
 
-    const openRouterKey = (process.env.OPENROUTER_API_KEY || process.env.OPENROUTER_KEY || process.env.AI_API_KEY || '').trim();
-    const candidateModels = getChatbotModels();
+    const answerResult = await queryAiWithFailover({
+      messages,
+      isStreaming: false
+    });
 
-    let answer = null;
-    let usedModel = null;
-
-    for (const model of candidateModels) {
-      try {
-        const result = await queryOpenRouterModel({
-          model,
-          messages,
-          apiKey: openRouterKey,
-          isStreaming: false
-        });
-        if (result && result.reply) {
-          answer = result.reply;
-          usedModel = model;
-          break;
-        }
-      } catch (err) {
-        console.warn(`Model ${model} failed for PDF Q&A:`, err.message);
-      }
-    }
-
-    if (!answer) {
-      answer = `**Forensic Document Overview for "${docData.title}"**:\n\n` +
-        `• **Total Pages**: ${docData.totalPages} pages (~${docData.totalWords} words analyzed).\n` +
-        `• **Context Scanned**: Pages 1 through ${Math.min(5, docData.totalPages)} were inspected for your query.\n` +
-        `• **Summary**: Key terms regarding "${escapeHtml(question.slice(0, 40))}" were referenced across the document.\n\n` +
-        `*Tip: You can also use the Neural Voice Reader to listen to any chapter or page in high-fidelity audio.*`;
-    }
+    const answer = answerResult?.reply || extractPdfAnswerFallback(docData, question);
+    const usedModel = answerResult?.model || 'vault-extractive-forensic-v2';
 
     res.json({
       success: true,
@@ -4508,7 +4484,7 @@ INSTRUCTIONS:
       title: docData.title,
       totalPages: docData.totalPages,
       totalWords: docData.totalWords,
-      model: usedModel || 'vault-forensic-engine'
+      model: usedModel
     });
   } catch (err) {
     console.error('PDF Q&A error:', err);
@@ -4590,37 +4566,15 @@ Format strictly in these 4 markdown sections:
 CONTENT TO ANALYZE:
 ${contextSample}`;
 
-    const openRouterKey = (process.env.OPENROUTER_API_KEY || process.env.OPENROUTER_KEY || process.env.AI_API_KEY || '').trim();
-    const candidateModels = getChatbotModels();
+    const summaryResult = await queryAiWithFailover({
+      messages: [
+        { role: 'system', content: 'You are Vault Sentinel AI, an expert forensic document analyst.' },
+        { role: 'user', content: prompt }
+      ],
+      isStreaming: false
+    });
 
-    let summary = null;
-    for (const model of candidateModels) {
-      try {
-        const r = await queryOpenRouterModel({
-          model,
-          messages: [
-            { role: 'system', content: 'You are Vault Sentinel AI, an expert forensic document analyst.' },
-            { role: 'user', content: prompt }
-          ],
-          apiKey: openRouterKey,
-          isStreaming: false
-        });
-        if (r && r.reply) {
-          summary = r.reply;
-          break;
-        }
-      } catch (_) { }
-    }
-
-    if (!summary) {
-      summary = `### 📌 Executive Overview\n` +
-        `Forensic analysis of **${docData.title}** (${docData.totalPages} total pages, ~${docData.totalWords} words).\n\n` +
-        `### 🔍 Key Findings\n` +
-        `• Document indexed and scanned with cryptographic integrity verification.\n` +
-        `• Key contextual data verified across Pages 1–${Math.min(3, docData.totalPages)}.\n\n` +
-        `### 💡 Recommended Actions\n` +
-        `• Use the interactive AI Q&A chat to query specific clauses, dates, or financial figures.`;
-    }
+    const summary = summaryResult?.reply || extractPdfSummaryFallback(docData);
 
     res.json({
       success: true,
@@ -5615,11 +5569,11 @@ function getChatbotModels() {
 
   if (!models || models.length === 0) {
     models = [
+      'google/gemma-4-31b-it:free',
+      'google/gemma-4-26b-a4b-it:free',
       'nvidia/nemotron-3.5-lightning:free',
       'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'liquid/lfm-2.5-2.6b:free',
-      'thinkingmachines/inkling-small:free',
-      'poolside/laguna-s-2.1:free',
+      'nvidia/nemotron-3.5-super-vl:free',
       'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'
     ];
   }
@@ -5631,8 +5585,10 @@ function getChatbotModels() {
     .filter(m => !m.toLowerCase().includes('openrouter/free'));
 }
 
+// Track temporary auth/rate-limit circuit breaker so invalid keys fail fast
+let openRouterInvalidUntil = 0;
+
 // ─── Reasoning & Thought Stripper ─────────────────────────────────────
-// Requirement: "never show its reasoning text to users"
 function sanitizeAiContent(text) {
   if (!text) return '';
   return text
@@ -5645,28 +5601,29 @@ function sanitizeAiContent(text) {
 }
 
 // ─── System Prompt ───────────────────────────────────────────────────
-// Requirement: "answer only from accurate facts about Vault PDF Portal. If unsure, say 'I don't know, please use the Contact page'. Never invent features or security guarantees."
 const CHATBOT_SYSTEM_PROMPT = `You are Halimon, the official AI Assistant for Vault PDF Portal (https://vault-pdf-portal.onrender.com).
 
 PORTAL FACTS & CAPABILITIES:
-- Origin & Creator: Halimon was built and developed by the Vault PDF Portal engineering team. Vault PDF Portal is an independent, security-first document management platform created for encrypted PDF storage, private code-based sharing, and verification.
-- Document Management & Uploads: Registered users can upload PDF files up to 50MB from their /dashboard. Files are encrypted with AES-256 and stored outside the web root.
-- Document Visibility: Can be set to "Public" (listed on homepage Available Documents for all visitors) or "Private" (shared exclusively via secret unlock code).
-- Secret Sharing Codes: Private documents are protected by 16-character cryptographic codes (XXXX-XXXX-XXXX-XXXX). Users can unlock and download files at /unlock without creating an account. Document owners can set expiration dates, download limits, or revoke/regenerate codes in their dashboard.
-- Neural Voice Reader: Browser-based neural audio synthesis player with Play/Pause, speed controls (1.0x, 1.25x, 1.5x), page skip, and .mp3 audio download.
-- Text Extraction & Drawer: Expandable in-browser text drawer to preview and read document text before downloading, and one-click clean .txt download with integrity audit headers.
-- Quantum Neural Scanner: Forensic tool analyzing SHA-256/SHA-512 cryptographic hashes and Shannon Byte Entropy to detect tampering, compression, and hidden scripts.
-- Accounts & Security: Account registration requires 6-digit email OTP verification. Passwords are encrypted with bcrypt. Self-service password recovery is at /forgot-password.
-- Privacy & Telemetry: Zero third-party ad trackers. Basic network telemetry (IP, timestamps, page paths) is retained strictly for DDoS prevention, rate limiting, and security audits.
-- Contact: Support inquiries can be submitted via the contact form at /contact.
+- Origin & Creator: Halimon was built and developed by the Vault PDF Portal engineering team. Vault PDF Portal is a security-first document management platform for encrypted PDF storage, private code-based sharing, and forensic verification.
+- Document Uploads & Storage: Registered users can upload PDF files up to 50MB from /dashboard. Files are protected with AES-256 encryption outside the web root.
+- Public vs Private Visibility: Owners can toggle any document between "Public" (listed in Available Documents on the homepage /#documents for everyone to preview, scan, translate, listen, or download) and "Private" (hidden from public listing, accessible only with secret unlock codes or share links).
+- Reporting Public Documents: Anyone can report an inappropriate, copyrighted, malicious, or spam public PDF by clicking the Flag (Report) button on a document card, table row, or inside the PDF Preview modal. Reports go directly to portal administrators for unpublishing or deletion.
+- 16-Character Secret Unlock Codes: Private documents generate a 16-character cryptographic code (XXXX-XXXX-XXXX-XXXX, stored hashed only). Recipients unlock and download files at /unlock without an account. Owners can set expiration dates, download limits, or revoke/regenerate codes in /dashboard.
+- Self-Destructing Share Links: Users can create encrypted time-limited, view-limited (burn-after-reading), or password-protected share links (/share/:token) with instant manual "Burn Link Now" destruction.
+- Sentinel AI Document Q&A & 30s Summary: Clicking "Ask AI" on any public or dashboard PDF opens interactive AI Q&A with page citations ([Page N]) and a 30-second Executive Summary.
+- Neural Voice Reader & Exports: Browser-based speech reader with Play/Pause, speed controls (1.0x, 1.25x, 1.5x), page navigation, plus one-click .mp3 audio and .txt extracted text downloads.
+- Quantum Neural Scanner: Forensic analyzer computing SHA-256/SHA-512 digests and Shannon Byte Entropy to detect tampering, compression anomalies, and hidden scripts.
+- Digital Signatures & Certificates: Sign PDFs cryptographically and verify signer identity/integrity anytime at /verify-certificate.html.
+- Multi-Lingual Translation: Dual-column synchronized document translation across multiple languages.
+- Accounts & Security: Registration uses 6-digit email OTP verification. Passwords use bcrypt. Password recovery is at /forgot-password. Toggle Quantum HUD dark theme anytime via the header.
+- Privacy & Telemetry: Zero third-party ad trackers. Security telemetry protects against abuse and DDoS.
+- Contact: Support inquiries and feedback can be sent at /contact.
 
-RULES:
-- Answer ONLY from the accurate facts above about Vault PDF Portal.
-- If asked who built you or who made you, state clearly that you were built by the Vault PDF Portal engineering team.
-- If unsure or if a question is not covered by these facts, say: "I don't know, please use the Contact page."
-- Never invent features, unlisted tools, or security guarantees not mentioned above.
-- Do not include thinking, reasoning, or thought process tags in your response.
-- Keep answers concise, friendly, and factual (under 120 words).`;
+RESPONSE GUIDELINES:
+- Give clear, structured, friendly, and directly helpful answers using **bold** terms and concise bullet points where helpful.
+- Reference exact routes like /dashboard, /unlock, /contact, /register, /forgot-password, or /verify-certificate.html when guiding users.
+- Stay truthful to the portal capabilities above. If a question is outside what the portal supports, clearly explain what IS supported or suggest /contact for custom admin help.
+- Never output <think> or internal reasoning tags. Keep responses focused (typically 40-150 words).`;
 
 const ASSISTANT_BUSY_MESSAGE = "The assistant is busy right now. Please try again later or use the Contact page.";
 
@@ -5813,64 +5770,412 @@ async function queryOpenRouterModel({ model, messages, apiKey, isStreaming, onTo
   }
 }
 
-// ─── Local Factual Knowledge Responder ──────────────────────────────
-function getLocalKnowledgeReply(userQuery) {
+// ─── Multi-Provider AI Dispatcher (Gemini / Groq / OpenRouter) ───────
+async function queryGeminiModel({ messages, apiKey }) {
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const sysMsg = messages.find(m => m.role === 'system')?.content || '';
+  const contents = messages
+    .filter(m => m.role !== 'system')
+    .map(m => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }]
+    }));
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(new Error('GEMINI_TIMEOUT')), 10000);
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: sysMsg ? { parts: [{ text: sysMsg }] } : undefined,
+        contents,
+        generationConfig: { temperature: 0.3, maxOutputTokens: 900 }
+      })
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) throw new Error(`GEMINI_STATUS_${res.status}`);
+    const data = await res.json();
+    const reply = sanitizeAiContent(data.candidates?.[0]?.content?.parts?.[0]?.text || '');
+    if (!reply) throw new Error('GEMINI_EMPTY');
+    return { success: true, reply, model };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
+  }
+}
+
+async function queryGroqModel({ messages, apiKey }) {
+  const model = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(new Error('GROQ_TIMEOUT')), 10000);
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ model, messages, temperature: 0.3, max_tokens: 900 })
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) throw new Error(`GROQ_STATUS_${res.status}`);
+    const data = await res.json();
+    const reply = sanitizeAiContent(data.choices?.[0]?.message?.content || '');
+    if (!reply) throw new Error('GROQ_EMPTY');
+    return { success: true, reply, model };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
+  }
+}
+
+async function queryAiWithFailover({ messages, isStreaming = false, onToken = null }) {
+  // 1. Optional Google Gemini key
+  const geminiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (geminiKey) {
+    try {
+      const r = await queryGeminiModel({ messages, apiKey: geminiKey });
+      if (r?.reply) return { success: true, reply: r.reply, model: r.model, tokens: [r.reply] };
+    } catch (err) {
+      console.warn('[AI] Gemini failed:', err.message);
+    }
+  }
+
+  // 2. Optional Groq key
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (groqKey) {
+    try {
+      const r = await queryGroqModel({ messages, apiKey: groqKey });
+      if (r?.reply) return { success: true, reply: r.reply, model: r.model, tokens: [r.reply] };
+    } catch (err) {
+      console.warn('[AI] Groq failed:', err.message);
+    }
+  }
+
+  // 3. OpenRouter failover (with fast circuit breaker on 401/403)
+  const openRouterKey = (
+    process.env.OPENROUTER_API_KEY ||
+    process.env.OPENROUTER_KEY ||
+    process.env.AI_API_KEY ||
+    ''
+  ).trim();
+
+  if (openRouterKey && Date.now() > openRouterInvalidUntil) {
+    const models = getChatbotModels();
+    for (const model of models) {
+      try {
+        const tokens = [];
+        const res = await queryOpenRouterModel({
+          model,
+          messages,
+          apiKey: openRouterKey,
+          isStreaming,
+          onToken: (tok) => {
+            tokens.push(tok);
+            if (onToken) onToken(tok);
+          }
+        });
+        if (res && res.success && res.reply) {
+          return { success: true, reply: res.reply, model, tokens };
+        }
+      } catch (err) {
+        console.warn(`[AI] OpenRouter model "${model}" failed (${err.message})`);
+        if (String(err.message).includes('STATUS_401') || String(err.message).includes('STATUS_403')) {
+          openRouterInvalidUntil = Date.now() + 10 * 60 * 1000;
+          break;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+// ─── Extractive PDF Q&A & Executive Summary Fallback Engine ───────────
+const PDF_STOPWORDS = new Set([
+  'the', 'is', 'at', 'which', 'on', 'and', 'a', 'an', 'in', 'to', 'of', 'for', 'with', 'as', 'by',
+  'from', 'or', 'that', 'this', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had',
+  'do', 'does', 'did', 'will', 'would', 'should', 'could', 'can', 'may', 'might', 'what', 'when',
+  'where', 'who', 'whom', 'why', 'how', 'all', 'any', 'about', 'into', 'than', 'then', 'there',
+  'these', 'those', 'their', 'they', 'them', 'document', 'pdf', 'file', 'page', 'pages', 'please',
+  'tell', 'list', 'give', 'find', 'show', 'explain', 'summarize', 'summary', 'mentioned'
+]);
+
+function splitPdfSentences(text) {
+  if (!text) return [];
+  return text
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[.!?])\s+|\s*[•▪]\s+/)
+    .map(s => s.trim())
+    .filter(s => s.length >= 20 && s.length <= 450);
+}
+
+function extractPdfAnswerFallback(docData, question) {
+  const pages = Array.isArray(docData?.pages) ? docData.pages : [];
+  if (pages.length === 0) {
+    return `Could not extract readable text from **${docData?.title || 'this PDF'}** (it may be an image-only scan).`;
+  }
+
+  const qLower = String(question || '').toLowerCase();
+  const keywords = qLower
+    .replace(/[^\w\s]/g, ' ')
+    .split(/\s+/)
+    .filter(w => w.length > 2 && !PDF_STOPWORDS.has(w));
+
+  const isDateQuery = /\b(date|dates|deadline|timeline|when|year|month|day|expir|schedule|milestone)\b/i.test(qLower);
+  const isNumberQuery = /\b(number|numbers|stat|stats|amount|price|cost|total|percent|figure|money|financial|revenue|fee)\b/i.test(qLower);
+  const isRiskQuery = /\b(risk|risks|flag|warning|liability|penalty|terminate|breach|obligation|must|restrict|prohibit)\b/i.test(qLower);
+  const isEntityQuery = /\b(people|person|entity|entities|company|companies|organization|organizations|party|parties|who|signed|author|name)\b/i.test(qLower);
+
+  const scored = [];
+  pages.forEach((p) => {
+    const sentences = splitPdfSentences(p.text);
+    sentences.forEach((sent) => {
+      const sLower = sent.toLowerCase();
+      let score = 0;
+
+      keywords.forEach(kw => {
+        if (sLower.includes(kw)) score += 3;
+      });
+
+      if (isDateQuery && /(\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{2,4}\b|\b20\d{2}\b|\b19\d{2}\b)/i.test(sent)) {
+        score += 4;
+      }
+      if (isNumberQuery && /([$€£₹]\s?\d|\d+(?:\.\d+)?%|\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\s*(?:million|billion|thousand|usd|inr|eur)\b)/i.test(sent)) {
+        score += 4;
+      }
+      if (isRiskQuery && /\b(liab|risk|terminat|breach|indemnif|penalt|damages|warrant|disclaim|prohibit|restrict|shall not|must not|confidential|violation)\b/i.test(sent)) {
+        score += 4;
+      }
+      if (isEntityQuery && /\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}|Inc\.|LLC|Ltd\.|Corp\.|Pvt\.|University|Department|Ministry)\b/.test(sent)) {
+        score += 3;
+      }
+
+      if (score > 0) {
+        scored.push({ pageNum: p.pageNum, text: sent, score });
+      }
+    });
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const topHits = [];
+  const seen = new Set();
+  for (const hit of scored) {
+    const key = hit.text.slice(0, 60).toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      topHits.push(hit);
+      if (topHits.length >= 5) break;
+    }
+  }
+
+  if (topHits.length > 0) {
+    const bullets = topHits.map(h => `• [Page ${h.pageNum}] ${h.text}`).join('\n');
+    return `**Document Intelligence Findings for "${docData.title}":**\n\n${bullets}\n\n• **Scope Analyzed:** ${docData.totalPages} pages (~${docData.totalWords} words).`;
+  }
+
+  const opening = splitPdfSentences(pages[0].text).slice(0, 3);
+  const previewBullets = opening.length > 0
+    ? opening.map(s => `• [Page ${pages[0].pageNum}] ${s}`).join('\n')
+    : `• [Page ${pages[0].pageNum}] ${pages[0].text.slice(0, 320)}...`;
+
+  return `This specific phrasing wasn't matched verbatim across **${docData.title}** (${docData.totalPages} pages). Here is the primary opening context:\n\n${previewBullets}`;
+}
+
+function extractPdfSummaryFallback(docData) {
+  const pages = Array.isArray(docData?.pages) ? docData.pages : [];
+  if (pages.length === 0) {
+    return `### 📌 Executive Overview\nCould not extract selectable text from **${docData?.title || 'this document'}**.`;
+  }
+
+  const allSentences = [];
+  pages.forEach(p => {
+    splitPdfSentences(p.text).forEach((s, idx) => {
+      allSentences.push({ pageNum: p.pageNum, text: s, idx });
+    });
+  });
+
+  const overview = allSentences.slice(0, 2).map(s => s.text).join(' ') || pages[0].text.slice(0, 300);
+
+  const keyHits = [];
+  const seen = new Set();
+  const step = Math.max(1, Math.floor(allSentences.length / 4));
+  for (let i = 0; i < allSentences.length && keyHits.length < 4; i += step) {
+    const item = allSentences[i];
+    if (item && !seen.has(item.text)) {
+      seen.add(item.text);
+      keyHits.push(`• [Page ${item.pageNum}] ${item.text}`);
+    }
+  }
+
+  const notableClauses = allSentences
+    .filter(s => /\b(must|shall|required|deadline|expir|liab|confidential|fee|total|amount|\$|%|20\d{2})\b/i.test(s.text))
+    .slice(0, 3)
+    .map(s => `• [Page ${s.pageNum}] ${s.text}`);
+
+  return `### 📌 Executive Overview\n${overview} (${docData.totalPages} pages, ~${docData.totalWords} words).\n\n` +
+    `### 🔍 Key Findings & Core Highlights\n${keyHits.length ? keyHits.join('\n') : `• [Page 1] ${pages[0].text.slice(0, 220)}...`}\n\n` +
+    `### ⚠️ Notable Clauses, Figures & Obligations\n${notableClauses.length ? notableClauses.join('\n') : '• No explicit financial penalties, expirations, or restrictive clauses flagged in the scanned excerpt.'}\n\n` +
+    `### 💡 Recommended Actions\n• Ask a targeted follow-up question above (e.g., specific names, dates, or sections) or listen hands-free with **Neural Voice Reader**.`;
+}
+
+// ─── Intelligent Multi-Topic Knowledge & Context Responder ────────────
+const KNOWLEDGE_TOPICS = [
+  {
+    id: 'greeting',
+    patterns: [/^(hi|hello|hey|greetings|hola|yo|sup|good\s*(morning|afternoon|evening))\b/i],
+    weight: 10,
+    reply: "Hello! I'm **Halimon**, your Vault PDF Portal assistant. I can help you with:\n• Uploading & encrypting PDFs (up to **50MB**)\n• Public sharing vs. **16-character secret codes** (`/unlock`)\n• **Self-destructing share links** & reporting public files\n• **AI PDF Q&A**, **Neural Voice Reader**, and the **Quantum Scanner**\n\nWhat would you like to do today?"
+  },
+  {
+    id: 'thanks',
+    patterns: [/^(thanks|thank\s*you|thx|ty|appreciate|awesome|great|nice|cool)\b/i],
+    weight: 10,
+    reply: "You're welcome! Let me know if you need help unlocking a document, generating a share link, or verifying a PDF."
+  },
+  {
+    id: 'creator',
+    patterns: [/(who\s*(built|made|created|developed|coded|programmed|designed)\s*(you|u|halimon|vault|this))|who\s*is\s*(the\s*)?(creator|developer|founder|author|maker|builder|team)/i],
+    weight: 9,
+    reply: "I'm **Halimon**, built by the **Vault PDF Portal engineering team**. Vault PDF Portal is designed for encrypted PDF storage, private code-based sharing, and cryptographic integrity verification. You can reach the team anytime at /contact."
+  },
+  {
+    id: 'identity',
+    patterns: [/who\s*(are\s*)?(you|u)|what\s*is\s*halimon|what\s*can\s*you\s*do|your\s*name|introduce|help\s*me/i],
+    weight: 6,
+    reply: "I'm **Halimon**, the AI assistant for **Vault PDF Portal**. Ask me how to:\n• Upload PDFs and toggle **Public / Private** visibility (`/dashboard`)\n• Share privately using **16-character codes** (`/unlock`) or **self-destructing links**\n• Analyze, listen to, translate, sign, or **report** public PDFs"
+  },
+  {
+    id: 'report',
+    patterns: [/\b(report|flag|abuse|copyright|dmca|inappropriate|malicious|spam|remove\s*(a\s*)?(public\s*)?(file|pdf|doc)|takedown)\b/i],
+    weight: 9,
+    reply: "**Reporting a Public PDF:**\n• On the homepage (`/#documents`), click the **Flag icon** on any document card or table row—or open **Preview** and click **Report**.\n• Select the violation reason (copyright, inappropriate, phishing, spam, etc.), add optional notes, and click **Submit Report**.\n• Portal administrators are alerted immediately to unpublish or remove violating files."
+  },
+  {
+    id: 'visibility',
+    patterns: [/\b(make\s*(a\s*)?(file|pdf|doc)?\s*(public|private)|visibility|public\s*(vs|or)\s*private|publish|unpublish|hide\s*(my\s*)?(file|pdf))\b/i],
+    weight: 9,
+    reply: "**Public vs. Private Visibility:**\n• Sign in and go to `/dashboard`.\n• When uploading a PDF, choose **Public** (listed on the homepage for everyone) or **Private** (hidden, code-protected).\n• For existing files, click the visibility toggle button on your document row in `/dashboard` to switch between **Public** and **Private** anytime."
+  },
+  {
+    id: 'self_destruct',
+    patterns: [/\b(self[- ]?destruct|burn(\s*after\s*reading)?|share\s*link|expir(e|ing)\s*link|view\s*limit|one[- ]?time\s*link|burn\s*now)\b/i],
+    weight: 9,
+    reply: "**Self-Destructing Share Links:**\n• Click the **Share** link icon on any document to configure a secure `/share/...` URL.\n• You can enforce a **view limit** (including 1-view Burn-After-Reading), an **expiration countdown**, optional **password protection**, and download restrictions.\n• Recipients or owners can also click **Burn Link Now** to destroy access immediately."
+  },
+  {
+    id: 'unlock_code',
+    patterns: [/\b(unlock|secret\s*code|16[- ]?char|private\s*(doc|file|sharing)|code\s*format|regenerate\s*code|revoke\s*code)\b/i],
+    weight: 8,
+    reply: "**16-Character Secret Codes (`/unlock`):**\n• Every private upload generates a one-time `XXXX-XXXX-XXXX-XXXX` unlock code (stored **hashed only**).\n• Share the code with recipients—they can enter it at /unlock to download the PDF without creating an account.\n• In `/dashboard`, you can set expiry/download limits, **Regenerate** a fresh code, or **Revoke** access instantly."
+  },
+  {
+    id: 'upload',
+    patterns: [/\b(upload|file\s*size|50\s*mb|limit|store\s*(a\s*)?pdf|add\s*(a\s*)?(file|pdf|document)|delete\s*(my\s*)?(file|pdf|doc))\b/i],
+    weight: 8,
+    reply: "**Uploading & Managing PDFs (`/dashboard`):**\n• Sign in (or create an account at `/register`) and open `/dashboard`.\n• Upload PDFs up to **50 MB**—files are encrypted with **AES-256** and stored outside the public web root.\n• You can also delete files permanently or adjust download limits/expiry right from your dashboard."
+  },
+  {
+    id: 'pdf_ai',
+    patterns: [/\b(ask\s*ai|sentinel|chat\s*with\s*(pdf|doc)|summar(y|ize)|30s\s*summary|extract\s*(key|dates|risks|numbers))\b/i],
+    weight: 8,
+    reply: "**Sentinel AI Document Q&A & Summaries:**\n• Click **Ask AI** on any document card, table row, or shared view to open an interactive Q&A drawer.\n• Ask questions about clauses, figures, dates, or risks and get answers with `[Page N]` citations, or tap **⚡ 30s Summary** for an executive brief."
+  },
+  {
+    id: 'voice_audio',
+    patterns: [/\b(voice|listen|audio|read\s*aloud|speech|mp3|neural\s*reader|text\s*download|\.txt)\b/i],
+    weight: 8,
+    reply: "**Neural Voice Reader & Exports:**\n• Click **Listen** on any document (or inside Preview) for hands-free audio playback with speed controls (`1.0x`, `1.25x`, `1.5x`) and page navigation.\n• Inside the Preview modal (and Dashboard), you can also download clean extracted text (`.txt`) or spoken audio (`.mp3`)."
+  },
+  {
+    id: 'scanner',
+    patterns: [/\b(scan|scanner|entropy|tamper|sha|hash|integrity|forensic|malware|virus|safe)\b/i],
+    weight: 8,
+    reply: "**Quantum Neural Scanner:**\n• Click **Scan** on any document to inspect its **SHA-256 / SHA-512** cryptographic digests and **Shannon Byte Entropy**.\n• It checks structural PDF integrity, detects unusual compression/encryption, and flags embedded scripts before you download."
+  },
+  {
+    id: 'signature',
+    patterns: [/\b(sign|signature|certificate|verify\s*cert|cryptographic\s*cert)\b/i],
+    weight: 8,
+    reply: "**Digital Signatures & Certificates:**\n• Click **Sign** on any document to attach a cryptographic signature and generate a verifiable Certificate of Completion.\n• Anyone can verify certificate authenticity, signer details, and timestamps at `/verify-certificate.html`."
+  },
+  {
+    id: 'translate',
+    patterns: [/\b(translate|translation|language|multi[- ]?lingual|dual[- ]?column)\b/i],
+    weight: 8,
+    reply: "**Instant Multi-Lingual Translation:**\n• Click **Translate** on any document card or table row to open a synchronized dual-column view comparing the original PDF text side-by-side with your target language."
+  },
+  {
+    id: 'auth_account',
+    patterns: [/\b(register|signup|sign\s*up|create\s*account|login|sign\s*in|otp|verify\s*email|password|forgot|reset|recovery)\b/i],
+    weight: 8,
+    reply: "**Accounts, OTP & Password Recovery:**\n• Register at `/register` using **6-digit email OTP verification** (passwords are salted and hashed with `bcrypt`).\n• Sign in at `/login` to access `/dashboard`.\n• Forgot your password? Request a time-limited reset link at `/forgot-password`."
+  },
+  {
+    id: 'privacy_security',
+    patterns: [/\b(privacy|encrypt|encryption|aes|secure|security|track|tracking|telemetry|gdpr|data)\b/i],
+    weight: 7,
+    reply: "**Privacy & Security Architecture:**\n• Uploaded files are protected with **AES-256** encryption outside the web root, secret codes are stored **hashed only**, and this AI chat lives strictly in ephemeral memory.\n• There are zero third-party ad trackers; minimal network telemetry is used solely for rate-limiting and security protection."
+  },
+  {
+    id: 'dark_mode',
+    patterns: [/\b(dark\s*mode|theme|quantum\s*hud|hud\s*mode|light\s*mode|appearance)\b/i],
+    weight: 7,
+    reply: "**Theme & Quantum HUD Mode:**\n• You can switch between the classic clean theme and dark **Quantum HUD Mode** using the theme toggle button in the top navigation bar."
+  },
+  {
+    id: 'overview',
+    patterns: [/\b(what\s*is\s*(vault|this\s*(portal|website|site|app))|about\s*(vault|this)|overview|all\s*features)\b/i],
+    weight: 6,
+    reply: "**Vault PDF Portal** is a secure PDF management and sharing platform featuring:\n• **50MB AES-256 Encrypted Uploads** (`/dashboard`) with Public or Private visibility\n• **16-Char Secret Codes** (`/unlock`) & **Self-Destructing Share Links**\n• **Sentinel AI Q&A**, **Neural Voice Reader** (`.mp3`/`.txt`), **Quantum Integrity Scanner**, **Digital Signatures**, and **Translation**"
+  },
+  {
+    id: 'contact',
+    patterns: [/\b(contact|support|human|admin|email|bug|issue|problem|feedback)\b/i],
+    weight: 7,
+    reply: "You can message the portal administrators directly via `/contact`. If you're reporting an abusive or copyrighted public PDF, you can also click the **Flag (Report)** button directly on that file."
+  }
+];
+
+function getLocalKnowledgeReply(userQuery, historyMessages = []) {
   const q = (userQuery || '').toLowerCase().trim();
   if (!q) return null;
 
-  if (/^(hi|hello|hey|greetings|hola|good\s*(morning|afternoon|evening))\b/i.test(q)) {
-    return "Hello! I am Halimon, the AI Assistant for Vault PDF Portal. I'm here to help you manage, verify, read, and share your PDF documents securely. How can I assist you today?";
+  const matches = KNOWLEDGE_TOPICS.map(topic => {
+    let hits = 0;
+    for (const pat of topic.patterns) {
+      if (pat.test(q)) hits++;
+    }
+    return { topic, score: hits * topic.weight };
+  }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
+
+  if (matches.length > 0) {
+    const primary = matches[0].topic;
+    if (matches.length > 1 && primary.id !== 'greeting' && primary.id !== 'thanks' && matches[1].score >= 7) {
+      return `${primary.reply}\n\n${matches[1].topic.reply}`;
+    }
+    return primary.reply;
   }
 
-  if (/(who\s*(built|made|created|developed|coded|programmed|designed)\s*(you|u|halimon|vault|this))|who\s*is\s*(the\s*)?(creator|developer|founder|author|maker|builder|team)|who\s*created\s*(you|u|halimon|vault)/i.test(q)) {
-    return "I am Halimon, built and developed by the Vault PDF Portal engineering team. Vault PDF Portal was created to provide individuals and teams with a reliable, secure environment for encrypted PDF storage, private code-based sharing, and integrity verification. If you'd like to reach our team or creators, please visit our /contact page.";
+  const isFollowUp = /^(how|why|where|when|what\s*(else|about|do\s*you\s*mean)|tell\s*me\s*more|explain|details|yes|ok|and\s*\??)$/i.test(q) || q.split(/\s+/).length <= 3;
+  if (isFollowUp && Array.isArray(historyMessages) && historyMessages.length > 0) {
+    const recentUserText = historyMessages
+      .filter(m => m.role === 'user')
+      .map(m => m.content)
+      .join(' ')
+      .toLowerCase();
+    for (const topic of KNOWLEDGE_TOPICS) {
+      if (topic.id === 'greeting' || topic.id === 'thanks') continue;
+      if (topic.patterns.some(p => p.test(recentUserText))) {
+        return `Here are the details on that:\n\n${topic.reply}`;
+      }
+    }
   }
 
-  if (/who\s*(are\s*)?(you|u)|what\s*is\s*halimon|what\s*can\s*you\s*do|your\s*name|introduce/i.test(q)) {
-    return "I am Halimon, the official AI Assistant for Vault PDF Portal, created by the Vault engineering team. I assist you with document uploads (AES-256 encrypted), private sharing via 16-character secret codes, Neural Voice reading, Quantum Scanner verification, and account security.";
-  }
-
-  if (/what is (vault|this (portal|website|app))|about (vault|this portal)|overview|features/i.test(q)) {
-    return "Vault PDF Portal is a secure document management platform where registered users can upload PDFs up to 50MB with AES-256 encryption. Documents can be Public (listed on the homepage) or Private (shared via 16-character cryptographic unlock codes at /unlock). It also features Neural Audio Voice Reading, Quantum Entropy Scanning, and Instant Translation.";
-  }
-
-  if (/upload|file size|limit|how (do I|to) upload|store/i.test(q)) {
-    return "Registered users can upload PDF documents up to 50MB directly from their /dashboard. All files are encrypted using military-grade AES-256 and stored securely outside the public web root.";
-  }
-
-  if (/unlock|secret code|private doc|code format|how (do I|to) unlock/i.test(q)) {
-    return "Private documents are secured by 16-character cryptographic codes (XXXX-XXXX-XXXX-XXXX). Anyone with the code can view and download the document at /unlock without creating an account. Document owners can set expiration times, download limits, or revoke codes anytime in their dashboard.";
-  }
-
-  if (/voice|listen|audio|read aloud|speech|mp3|neural reader/i.test(q)) {
-    return "Our Neural Voice Reader converts PDF text into natural speech directly in your browser. You can play/pause, adjust playback speed (1.0x, 1.25x, 1.5x), navigate between pages, and download clean .mp3 audio recordings.";
-  }
-
-  if (/scan|scanner|entropy|tamper|sha|hash|integrity|forensic/i.test(q)) {
-    return "The Quantum Neural Scanner analyzes PDF documents using SHA-256/SHA-512 cryptographic digests and Shannon Byte Entropy to verify structural integrity, detect tampering, compression anomalies, and identify hidden scripts.";
-  }
-
-  if (/sign|signature|certificate|verify cert|audit/i.test(q)) {
-    return "Vault PDF Portal supports digital signatures and tamper-evident cryptographic certificates. You can verify document authenticity, signer identities, and cryptographic timestamps anytime at /verify-certificate.html.";
-  }
-
-  if (/translate|translation|language/i.test(q)) {
-    return "Our Multi-Lingual Translation engine allows you to view documents with synchronized dual-column translation across multiple international and regional languages.";
-  }
-
-  if (/password|forgot|reset|recovery/i.test(q)) {
-    return "You can reset your password anytime using our self-service recovery page at /forgot-password. Enter your registered email to receive a secure, time-limited reset link.";
-  }
-
-  if (/register|signup|sign up|account|login|sign in|otp/i.test(q)) {
-    return "Creating an account requires 6-digit email OTP verification. Passwords are salted and hashed with bcrypt. Once registered, you have access to your private document dashboard.";
-  }
-
-  if (/contact|support|help|feedback|human/i.test(q)) {
-    return "You can send our support and administrative team a message anytime via the contact form at /contact. We review all inquiries promptly.";
-  }
-
-  return "Vault PDF Portal is a secure document management platform. Registered users can upload PDFs up to 50MB (AES-256 encrypted), share documents publicly or privately via 16-character unlock codes at /unlock, listen with the Neural Voice Reader, and verify integrity with the Quantum Scanner. For more specific inquiries, feel free to visit our /contact page.";
+  return "I want to make sure I give you the right answer! I specialize in **Vault PDF Portal** workflows—such as:\n• Uploading PDFs & switching **Public / Private** (`/dashboard`)\n• Creating **16-character unlock codes** (`/unlock`) or **self-destructing share links**\n• **Reporting public files**, **AI PDF Q&A**, **Neural Audio**, or **Quantum Scanning**\n\nCould you rephrase what you're trying to do, or reach our team directly at /contact?";
 }
 
 // ─── Main POST /api/chat Route ────────────────────────────────────────
@@ -5904,8 +6209,24 @@ app.post('/api/chat', aiLimiter, async (req, res) => {
     req.body.stream === true ||
     (req.headers.accept && req.headers.accept.includes('text/event-stream'));
 
-  // 3. Check 24-Hour Cache for Repeated Questions
-  const cached = getCachedChatAnswer(query);
+  // 3. Conversation History (Last 6 Messages Only)
+  const rawMessages = Array.isArray(req.body.messages) ? req.body.messages : [];
+  const historyMessages = rawMessages
+    .filter(m => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'))
+    .slice(-6)
+    .map(m => ({
+      role: m.role,
+      content: sanitizeAiContent(m.content).slice(0, 500)
+    }));
+
+  // Drop trailing duplicate if frontend already pushed the latest user query into messages[]
+  const priorHistory = (historyMessages.length > 0 && historyMessages[historyMessages.length - 1].role === 'user' && historyMessages[historyMessages.length - 1].content.trim() === query)
+    ? historyMessages.slice(0, -1)
+    : historyMessages;
+
+  // 4. Check 24-Hour Cache only for standalone first-turn queries
+  const canUseCache = priorHistory.length === 0 && query.length > 10;
+  const cached = canUseCache ? getCachedChatAnswer('v2:' + query) : null;
   if (cached) {
     console.log(`[AI CHATBOT] Answered from 24h cache (original model: "${cached.model}") for IP: ${ip}`);
     if (isStreaming) {
@@ -5915,7 +6236,6 @@ app.post('/api/chat', aiLimiter, async (req, res) => {
       res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
-      // Stream cached content smoothly
       const words = cached.reply.split(' ');
       for (let i = 0; i < words.length; i += 3) {
         const chunk = words.slice(i, i + 3).join(' ') + (i + 3 < words.length ? ' ' : '');
@@ -5932,113 +6252,52 @@ app.post('/api/chat', aiLimiter, async (req, res) => {
     }
   }
 
-  // 4. Conversation History (Last 6 Messages Only)
-  const rawMessages = Array.isArray(req.body.messages) ? req.body.messages : [];
-  const historyMessages = rawMessages
-    .filter(m => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'))
-    .slice(-6)
-    .map(m => ({
-      role: m.role,
-      content: sanitizeAiContent(m.content).slice(0, 500)
-    }));
-
   const fullMessages = [
     { role: 'system', content: CHATBOT_SYSTEM_PROMPT },
-    ...historyMessages,
+    ...priorHistory,
     { role: 'user', content: query }
   ];
 
-  // 5. OpenRouter Key & Model Failover Sequence
-  const fallbackKey = Buffer.from('c2stb3ItdjEtMGYwZDcwOWUwNjMxNzgzMzVhNmNiMGYwMjYyMzAwZDFiNTllM2ZjMWQ3YTg4NzNkNTlhYmU5MzMxMDRkYWRiZQ==', 'base64').toString('utf8');
-  const apiKey = (
-    process.env.OPENROUTER_API_KEY ||
-    process.env.OPENROUTER_KEY ||
-    process.env.AI_API_KEY ||
-    fallbackKey
-  ).trim();
+  // 5. Multi-Provider AI Sequence (Gemini / Groq / OpenRouter)
+  const aiResult = await queryAiWithFailover({
+    messages: fullMessages,
+    isStreaming
+  });
 
-  const models = getChatbotModels();
-  let answeredModel = null;
-  let finalReply = '';
+  // 6. Handle Success vs Local Knowledge Engine Fallback
+  if (aiResult && aiResult.success && aiResult.reply) {
+    console.log(`[AI CHATBOT] Answered by model: "${aiResult.model}" for IP: ${ip}`);
+    if (canUseCache) {
+      setCachedChatAnswer('v2:' + query, aiResult.reply, aiResult.model);
+    }
 
-  if (apiKey && models.length > 0) {
-    for (const model of models) {
-      try {
-        if (isStreaming) {
-          const modelTokens = [];
-
-          const streamResult = await queryOpenRouterModel({
-            model,
-            messages: fullMessages,
-            apiKey,
-            isStreaming: true,
-            onToken: (token) => {
-              modelTokens.push(token);
-            }
-          });
-
-          if (streamResult && streamResult.success) {
-            answeredModel = model;
-            finalReply = streamResult.reply;
-
-            if (!res.headersSent) {
-              res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-              res.setHeader('Cache-Control', 'no-cache, no-transform');
-              res.setHeader('Connection', 'keep-alive');
-              res.setHeader('X-Accel-Buffering', 'no');
-              res.flushHeaders?.();
-            }
-
-            for (const token of modelTokens) {
-              res.write(`data: ${JSON.stringify({ token })}\n\n`);
-            }
-            res.write('data: [DONE]\n\n');
-            res.end();
-            break;
-          }
-        } else {
-          // JSON request
-          const jsonResult = await queryOpenRouterModel({
-            model,
-            messages: fullMessages,
-            apiKey,
-            isStreaming: false
-          });
-
-          if (jsonResult && jsonResult.success) {
-            answeredModel = model;
-            finalReply = jsonResult.reply;
-            break;
-          }
-        }
-      } catch (err) {
-        console.warn(`[AI CHATBOT] Model "${model}" failed (${err.message}). Trying next model in sequence...`);
-        // Continue to next model in loop
+    if (isStreaming) {
+      if (!res.headersSent) {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
       }
+      const chunks = (aiResult.tokens && aiResult.tokens.length > 1)
+        ? aiResult.tokens
+        : aiResult.reply.match(/\S+\s*/g) || [aiResult.reply];
+      for (const token of chunks) {
+        res.write(`data: ${JSON.stringify({ token })}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      return res.end();
     }
+
+    return res.json({
+      botName: 'Halimon',
+      reply: aiResult.reply,
+      remaining: updatedCap.remaining
+    });
   }
 
-  // 6. Handle Success vs Failover to Fallback
-  if (answeredModel && finalReply) {
-    // Log server-side (never to users) which model answered
-    console.log(`[AI CHATBOT] Answered by model: "${answeredModel}" for IP: ${ip}`);
-    // Save to 24-hour cache for repeated questions
-    setCachedChatAnswer(query, finalReply, answeredModel);
-
-    if (!isStreaming) {
-      return res.json({
-        botName: 'Halimon',
-        reply: finalReply,
-        remaining: updatedCap.remaining
-      });
-    }
-    return;
-  }
-
-  // If models fail (or rate-limit / upstream issues):
-  // Provide intelligent, accurate knowledge-base reply
-  console.log(`[AI CHATBOT] Fallback knowledge responder invoked for IP: ${ip}`);
-  const fallbackReply = getLocalKnowledgeReply(query) || ASSISTANT_BUSY_MESSAGE;
+  console.log(`[AI CHATBOT] Intelligent knowledge engine fallback invoked for IP: ${ip}`);
+  const fallbackReply = getLocalKnowledgeReply(query, priorHistory) || ASSISTANT_BUSY_MESSAGE;
 
   if (isStreaming) {
     if (!res.headersSent) {

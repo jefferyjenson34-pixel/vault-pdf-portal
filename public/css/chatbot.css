@@ -253,6 +253,47 @@
   border-bottom-left-radius: 4px;
 }
 
+.vault-msg.bot .vault-msg-content p {
+  margin: 0 0 8px 0;
+}
+
+.vault-msg.bot .vault-msg-content p:last-child {
+  margin-bottom: 0;
+}
+
+.vault-msg.bot .vault-msg-content ul {
+  margin: 4px 0 8px 0;
+  padding-left: 18px;
+}
+
+.vault-msg.bot .vault-msg-content ul:last-child {
+  margin-bottom: 0;
+}
+
+.vault-msg.bot .vault-msg-content li {
+  margin-bottom: 4px;
+}
+
+.vault-msg.bot .vault-msg-content code {
+  background: #EDE9F6;
+  color: #4B3832;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.82em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.vault-chat-link {
+  color: #6d28d9;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.vault-chat-link:hover {
+  color: #4c1d95;
+}
+
 .vault-msg.user .vault-msg-content {
   background: #4B3832;
   color: #ffffff;
