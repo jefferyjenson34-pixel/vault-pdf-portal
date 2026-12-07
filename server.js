@@ -1571,6 +1571,36 @@ async function sendRecentVisitors(chatId) {
   await sendTelegramMessage(chatId, text, inlineButtons.length > 0 ? inlineButtons : null);
 }
 
+async function sendMugshotReport(chatId) {
+  const visitors = readVisitors();
+  const captures = visitors
+    .filter(v => v.actionType === 'biometric_mugshot_captured')
+    .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+
+  if (captures.length === 0) {
+    await sendTelegramMessage(chatId, '📸 No intruder mugshots have been captured yet.');
+    return;
+  }
+
+  let text = `📸 <b>Biometric Mugshot Captures (${captures.length} total):</b>\n\n`;
+  const inlineButtons = [];
+  captures.slice(0, 5).forEach((m, i) => {
+    const t = m.timestamp ? new Date(m.timestamp).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Unknown';
+    text += `<b>${i + 1}. ${m.flag || '🌐'} ${escapeHtml(m.city || 'Unknown')}, ${escapeHtml(m.country || 'Unknown')}</b>\n` +
+      `• IP: <code>${escapeHtml(m.ip)}</code>\n` +
+      `• Device: ${escapeHtml(m.deviceType || 'Unknown')} | Size: ${m.mugshot?.size ? Math.round(m.mugshot.size / 1024) + ' KB' : 'N/A'}\n` +
+      `• Time: ${escapeHtml(t)}\n\n`;
+    if (m.ip && !inlineButtons.some(row => row.some(b => b.callback_data === `ban:${m.ip}`))) {
+      inlineButtons.push([
+        { text: `🚫 Ban ${m.ip}`, callback_data: `ban:${m.ip}` },
+        { text: `📋 Forensics`, callback_data: `forensics:${m.id || m.ip}` }
+      ]);
+    }
+  });
+
+  await sendTelegramMessage(chatId, text, inlineButtons.length > 0 ? inlineButtons : null);
+}
+
 async function handleTelegramUpdate(update) {
   const authorizedChatId = String(alertWebhookConfig.telegramChatId || '7578048485');
 
@@ -3304,6 +3334,32 @@ function locatePdfFile(identifier) {
   return null;
 }
 
+// Helper: Verify whether requester is authorized to access a located PDF (fixes IDOR on private user docs)
+function canAccessPdfFile(req, fileInfo) {
+  if (!fileInfo) return false;
+  if (!fileInfo.isUserDoc || fileInfo.isPublic) return true;
+  if (isAdmin(req)) return true;
+  const session = getUserSession(req);
+  if (session && fileInfo.userDoc && fileInfo.userDoc.userId === session.userId) {
+    return true;
+  }
+  return false;
+}
+
+// Helper: Stream file cleanly with error handling so missing files never crash Node
+function streamPdfSafely(filePath, res) {
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', (err) => {
+    console.error('[PDF Stream Error]:', err.message);
+    if (!res.headersSent) {
+      res.status(500).send('Failed to stream document.');
+    } else {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
+}
+
 // ─── API: List PDFs (public, enriched with downloads & categories) ──
 app.get('/api/pdfs', (req, res) => {
   try {
@@ -3395,7 +3451,7 @@ app.get('/api/download/:filename', (req, res) => {
   });
   writeVisitors(visitors);
 
-  // Increment download counter
+  // Increment download counter (always use canonical filename)
   if (fileInfo.isUserDoc) {
     const userDocs = readUserDocuments();
     const d = userDocs.find(x => x.id === fileInfo.userDoc.id);
@@ -3405,7 +3461,7 @@ app.get('/api/download/:filename', (req, res) => {
     }
   } else {
     const downloads = readDownloads();
-    downloads[req.params.filename] = (downloads[req.params.filename] || 0) + 1;
+    downloads[fileInfo.filename] = (downloads[fileInfo.filename] || 0) + 1;
     writeDownloads(downloads);
   }
 
@@ -3434,7 +3490,7 @@ app.get('/api/download/:filename', (req, res) => {
     'Content-Length': fileInfo.size,
     'X-Vault-Watermark': watermarkValue
   });
-  fs.createReadStream(fileInfo.filePath).pipe(res);
+  streamPdfSafely(fileInfo.filePath, res);
 });
 
 // ─── Serve RFC 9116 security.txt ───────────────────────────────────
@@ -3455,6 +3511,14 @@ app.get(['/.well-known/security.txt', '/security.txt'], (req, res) => {
 // ─── Serve Clean Semantic Pages (Direct 200 OK) ─────────────────────
 app.get('/about', (req, res) => {
   res.sendFile('about.html', { root: PUBLIC_DIR });
+});
+
+app.get(['/terms', '/terms.html'], (req, res) => {
+  res.sendFile('terms.html', { root: PUBLIC_DIR });
+});
+
+app.get(['/privacy', '/privacy.html'], (req, res) => {
+  res.sendFile('privacy.html', { root: PUBLIC_DIR });
 });
 
 app.get('/contact', (req, res) => {
@@ -3929,11 +3993,17 @@ app.get('/api/stats', requireAdmin, (req, res) => {
   const visitors = readVisitors();
   const contacts = readContacts();
   const files = fs.readdirSync(UPLOADS_DIR).filter(f => f.endsWith('.pdf'));
+  const publicUserDocs = readUserDocuments().filter(doc => doc.visibility === 'public' && doc.status !== 'unshared');
 
-  const totalDownloads = Object.values(downloads).reduce((sum, n) => sum + n, 0);
-  const totalSize = files.reduce((sum, f) => {
+  const adminDownloads = Object.values(downloads).reduce((sum, n) => sum + n, 0);
+  const userDocDownloads = publicUserDocs.reduce((sum, d) => sum + (d.downloads || 0), 0);
+  const totalDownloads = adminDownloads + userDocDownloads;
+
+  const adminSize = files.reduce((sum, f) => {
     try { return sum + fs.statSync(path.join(UPLOADS_DIR, f)).size; } catch { return sum; }
   }, 0);
+  const userDocSize = publicUserDocs.reduce((sum, d) => sum + (d.size || 0), 0);
+  const totalSize = adminSize + userDocSize;
 
   // Top downloaded files
   const topFiles = Object.entries(downloads)
@@ -3952,7 +4022,7 @@ app.get('/api/stats', requireAdmin, (req, res) => {
   ).length;
 
   res.json({
-    totalFiles: files.length,
+    totalFiles: files.length + publicUserDocs.length,
     totalDownloads,
     totalSize,
     totalVisitors: visitors.length,
@@ -3979,7 +4049,7 @@ app.get('/api/preview/:filename', (req, res) => {
     'Content-Disposition': 'inline',
     'Content-Length': fileInfo.size
   });
-  fs.createReadStream(fileInfo.filePath).pipe(res);
+  streamPdfSafely(fileInfo.filePath, res);
 });
 
 // Scanned in-memory document cache (30-minute TTL, max 50 entries, zero disk writes)
@@ -4025,11 +4095,8 @@ app.get('/api/pdf/audio-content/:filename', async (req, res) => {
       return res.status(404).json({ error: 'Document not found' });
     }
 
-    if (fileInfo.isUserDoc && !fileInfo.isPublic) {
-      const session = getUserSession(req);
-      if (!session && !isAdmin(req)) {
-        return res.status(403).json({ error: 'This document is private. Please sign in or unlock it with your code.' });
-      }
+    if (!canAccessPdfFile(req, fileInfo)) {
+      return res.status(403).json({ error: 'This document is private. Please sign in as the owner or unlock it with your code.' });
     }
 
     const cacheKey = `${fileInfo.filePath}:${fileInfo.size}`;
@@ -4215,11 +4282,8 @@ app.get('/api/pdf/download-text/:filename', async (req, res) => {
       return res.status(404).send('Document not found');
     }
 
-    if (fileInfo.isUserDoc && !fileInfo.isPublic) {
-      const session = getUserSession(req);
-      if (!session && !isAdmin(req)) {
-        return res.status(403).send('Unauthorized to access private document.');
-      }
+    if (!canAccessPdfFile(req, fileInfo)) {
+      return res.status(403).send('Unauthorized to access private document.');
     }
 
     const { PDFParse } = require('pdf-parse');
@@ -4260,11 +4324,8 @@ app.get('/api/pdf/download-audio/:filename', async (req, res) => {
       return res.status(404).send('Document not found');
     }
 
-    if (fileInfo.isUserDoc && !fileInfo.isPublic) {
-      const session = getUserSession(req);
-      if (!session && !isAdmin(req)) {
-        return res.status(403).send('Unauthorized to access private document.');
-      }
+    if (!canAccessPdfFile(req, fileInfo)) {
+      return res.status(403).send('Unauthorized to access private document.');
     }
 
     const docBaseName = fileInfo.originalName.replace(/\.pdf$/i, '');
@@ -4275,7 +4336,7 @@ app.get('/api/pdf/download-audio/:filename', async (req, res) => {
     if (fs.existsSync(cachedAudioPath) && fs.statSync(cachedAudioPath).size > 0) {
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(docBaseName)}.mp3"`);
-      return fs.createReadStream(cachedAudioPath).pipe(res);
+      return streamPdfSafely(cachedAudioPath, res);
     }
 
     // Extract text from PDF
@@ -4333,25 +4394,17 @@ app.post('/api/share/create', async (req, res) => {
     }
     const { expiresInHours, maxViews, password, allowDownload } = req.body || {};
 
-    const cleanName = path.basename(rawName);
-    const publicPath = path.join(UPLOADS_DIR, cleanName);
-    const privatePath = path.join(PRIVATE_UPLOADS_DIR, cleanName);
-
-    let foundPath = null;
-    let isPrivate = false;
-
-    if (fs.existsSync(publicPath)) {
-      foundPath = publicPath;
-    } else if (fs.existsSync(privatePath)) {
-      foundPath = privatePath;
-      isPrivate = true;
-    }
-
-    if (!foundPath) {
+    const fileInfo = locatePdfFile(rawName);
+    if (!fileInfo) {
       return res.status(404).json({ error: 'Document not found in portal storage vault.' });
     }
+    if (!canAccessPdfFile(req, fileInfo)) {
+      return res.status(403).json({ error: 'Unauthorized: only the document owner or administrator can share a private document.' });
+    }
 
-    const stat = fs.statSync(foundPath);
+    const cleanName = fileInfo.filename;
+    const displayTitle = fileInfo.originalName || cleanName;
+    const isPrivate = fileInfo.isUserDoc;
     const token = 'vlt_' + crypto.randomBytes(14).toString('hex');
     const now = Date.now();
 
@@ -4367,7 +4420,6 @@ app.post('/api/share/create', async (req, res) => {
 
     let passwordHash = null;
     if (password && String(password).trim().length > 0) {
-      const bcrypt = require('bcryptjs');
       passwordHash = await bcrypt.hash(String(password).trim(), 10);
     }
 
@@ -4375,8 +4427,8 @@ app.post('/api/share/create', async (req, res) => {
     links[token] = {
       token,
       filename: cleanName,
-      originalName: cleanName,
-      fileSize: stat.size,
+      originalName: displayTitle,
+      fileSize: fileInfo.size,
       isPrivate,
       createdAt: now,
       expiresAt,
@@ -4413,7 +4465,7 @@ app.post('/api/share/create', async (req, res) => {
       maxViews: parsedMaxViews,
       hasPassword: Boolean(passwordHash),
       allowDownload: allowDownload !== false,
-      originalName: cleanName
+      originalName: displayTitle
     });
   } catch (err) {
     console.error('Error creating self-destructing share link:', err);
@@ -4648,7 +4700,7 @@ app.get('/api/share/:token/file', (req, res) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Length', stat.size);
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(link.originalName)}"`);
-    fs.createReadStream(filePath).pipe(res);
+    streamPdfSafely(filePath, res);
   } catch (err) {
     console.error('Error streaming shared file:', err);
     res.status(500).send('Failed to stream shared document.');
@@ -4668,18 +4720,16 @@ app.post('/api/pdf/chat', aiLimiter, async (req, res) => {
     }
 
     const cleanName = path.basename(filename);
-    const publicPath = path.join(UPLOADS_DIR, cleanName);
-    const privatePath = path.join(PRIVATE_UPLOADS_DIR, cleanName);
-
     let targetPath = null;
-    if (fs.existsSync(publicPath)) {
-      targetPath = publicPath;
-    } else if (fs.existsSync(privatePath)) {
-      targetPath = privatePath;
-    }
-
-    if (!targetPath && !scannedDocsCache.has(cleanName)) {
-      return res.status(404).json({ error: 'Document not found in storage vault.' });
+    if (!scannedDocsCache.has(cleanName)) {
+      const fileInfo = locatePdfFile(cleanName);
+      if (!fileInfo) {
+        return res.status(404).json({ error: 'Document not found in storage vault.' });
+      }
+      if (!canAccessPdfFile(req, fileInfo)) {
+        return res.status(403).json({ error: 'Unauthorized to analyze private document.' });
+      }
+      targetPath = fileInfo.filePath;
     }
 
     // Check or extract text from document
@@ -4799,12 +4849,16 @@ app.post('/api/pdf/summarize', aiLimiter, async (req, res) => {
     }
 
     const cleanName = path.basename(filename);
-    const publicPath = path.join(UPLOADS_DIR, cleanName);
-    const privatePath = path.join(PRIVATE_UPLOADS_DIR, cleanName);
-    const targetPath = fs.existsSync(publicPath) ? publicPath : (fs.existsSync(privatePath) ? privatePath : null);
-
-    if (!targetPath && !scannedDocsCache.has(cleanName)) {
-      return res.status(404).json({ error: 'Document not found.' });
+    let targetPath = null;
+    if (!scannedDocsCache.has(cleanName)) {
+      const fileInfo = locatePdfFile(cleanName);
+      if (!fileInfo) {
+        return res.status(404).json({ error: 'Document not found.' });
+      }
+      if (!canAccessPdfFile(req, fileInfo)) {
+        return res.status(403).json({ error: 'Unauthorized to summarize private document.' });
+      }
+      targetPath = fileInfo.filePath;
     }
 
     let docData = pdfAudioCache.get('pdf_audio_' + cleanName);
@@ -5635,7 +5689,7 @@ app.get('/api/unlock/download', (req, res) => {
       'Content-Disposition': `attachment; filename="${encodeURIComponent(tokenData.originalName)}"`,
       'Content-Length': stat.size
     });
-    fs.createReadStream(filePath).pipe(res);
+    streamPdfSafely(filePath, res);
   } catch (err) {
     console.error('Unlock download error:', err);
     res.status(500).json({ error: 'Failed to stream unlocked document: ' + err.message });
@@ -6192,6 +6246,32 @@ async function queryAiWithFailover({ messages, isStreaming = false, onToken = nu
   return null;
 }
 
+// Helper: Verify whether requester is authorized to access a located PDF (fixes IDOR on private user docs)
+function canAccessPdfFile(req, fileInfo) {
+  if (!fileInfo) return false;
+  if (!fileInfo.isUserDoc || fileInfo.isPublic) return true;
+  if (isAdmin(req)) return true;
+  const session = getUserSession(req);
+  if (session && fileInfo.userDoc && fileInfo.userDoc.userId === session.userId) {
+    return true;
+  }
+  return false;
+}
+
+// Helper: Stream file cleanly with error handling so missing files never crash Node
+function streamPdfSafely(filePath, res) {
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', (err) => {
+    console.error('[PDF Stream Error]:', err.message);
+    if (!res.headersSent) {
+      res.status(500).send('Failed to stream document.');
+    } else {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
+}
+
 // ─── Extractive PDF Q&A & Executive Summary Fallback Engine ───────────
 const PDF_STOPWORDS = new Set([
   'the', 'is', 'at', 'which', 'on', 'and', 'a', 'an', 'in', 'to', 'of', 'for', 'with', 'as', 'by',
@@ -6668,6 +6748,9 @@ app.post('/api/signatures/sign', async (req, res) => {
         docBuffer = Buffer.from(scanned.fullText || filename, 'utf-8');
       } else {
         const fileInfo = locatePdfFile(filename);
+        if (fileInfo && !canAccessPdfFile(req, fileInfo)) {
+          return res.status(403).json({ error: 'Unauthorized to sign private document.' });
+        }
         if (fileInfo && fs.existsSync(fileInfo.filePath)) {
           docBuffer = fs.readFileSync(fileInfo.filePath);
           actualTitle = fileInfo.originalName || fileInfo.filename;
@@ -6870,9 +6953,9 @@ const translateLimiter = createJsonLimiter(
   'Too many translation requests from this IP. Please wait a minute before translating again.'
 );
 
-// Explicit OpenRouter free model failover list (tested & verified)
+// Explicit OpenRouter free model failover list (live verified)
 const TRANSLATE_FREE_MODELS = [
-  'minimax/minimax-m3.1-flash:free',
+  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-super-vl:free'
 ];
 
@@ -6967,10 +7050,9 @@ async function translateText(text, targetLang, targetLangName = '') {
         } else {
           openRouterConsecutiveErrors++;
           const errBody = await res.text().catch(() => '');
-          if (res.status === 429) {
-            // Any 429 from OpenRouter trips the circuit breaker for 30 minutes
+          if (res.status === 401 || res.status === 403 || res.status === 429) {
             openRouterQuotaExceededUntil = Date.now() + 30 * 60 * 1000;
-            console.warn(`[Translate Circuit Breaker] OpenRouter rate limit (429) hit. Bypassing OpenRouter for 30m.`);
+            console.warn(`[Translate Circuit Breaker] OpenRouter status ${res.status} hit. Bypassing OpenRouter for 30m.`);
             break;
           }
           console.warn(`[Translate Engine Failure] engine=openrouter:${model} targetLang=${targetLang} status=${res.status} error=${errBody.slice(0, 150)}`);
@@ -7188,6 +7270,9 @@ app.post('/api/translate/document', translateLimiter, async (req, res) => {
         const fileInfo = locatePdfFile(filename);
         if (!fileInfo) {
           return res.status(404).json({ error: 'Document not found for translation.' });
+        }
+        if (!canAccessPdfFile(req, fileInfo)) {
+          return res.status(403).json({ error: 'Unauthorized to translate private document.' });
         }
         docTitle = fileInfo.originalName || fileInfo.filename;
 

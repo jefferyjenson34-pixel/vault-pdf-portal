@@ -544,12 +544,16 @@
       });
     }
 
-    // Share button
+    // Share button (opens self-destructing share link modal when loaded)
     const shareBtn = card.querySelector('.doc-share-btn');
     if (shareBtn) {
       shareBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        copyDocumentLink(file);
+        if (window.VaultShareModal) {
+          window.VaultShareModal.open(file.filename, file.originalName);
+        } else {
+          copyDocumentLink(file);
+        }
       });
     }
 
@@ -684,7 +688,11 @@
 
     tr.querySelector('.btn-table-share').addEventListener('click', (e) => {
       e.stopPropagation();
-      copyDocumentLink(file);
+      if (window.VaultShareModal) {
+        window.VaultShareModal.open(file.filename, file.originalName);
+      } else {
+        copyDocumentLink(file);
+      }
     });
 
     const tableSignBtn = tr.querySelector('.btn-table-sign');
