@@ -136,16 +136,120 @@
   function getNetworkTelemetry() {
     try {
       const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-      if (!conn) return null;
+      if (!conn) return { summary: null, connectionType: null, downlink: null, rtt: null, saveData: null };
       const parts = [];
+      if (conn.type) parts.push(conn.type.toUpperCase());
       if (conn.effectiveType) parts.push(conn.effectiveType.toUpperCase());
       if (conn.downlink) parts.push(`${conn.downlink} Mbps`);
       if (conn.rtt) parts.push(`${conn.rtt}ms RTT`);
       if (conn.saveData) parts.push('Data Saver On');
-      return parts.length > 0 ? parts.join(', ') : null;
+      return {
+        summary: parts.length > 0 ? parts.join(', ') : null,
+        connectionType: conn.type || conn.effectiveType || null,
+        downlink: conn.downlink != null ? Number(conn.downlink) : null,
+        rtt: conn.rtt != null ? Number(conn.rtt) : null,
+        saveData: typeof conn.saveData === 'boolean' ? conn.saveData : null
+      };
     } catch (_) {
-      return null;
+      return { summary: null, connectionType: null, downlink: null, rtt: null, saveData: null };
     }
+  }
+
+  function parseUaBasics() {
+    const ua = navigator.userAgent || '';
+    let osName = 'Unknown';
+    let osVersion = '';
+    if (/Windows NT 10\.0/i.test(ua)) { osName = 'Windows'; osVersion = '10/11'; }
+    else if (/Windows NT 6\.3/i.test(ua)) { osName = 'Windows'; osVersion = '8.1'; }
+    else if (/Mac OS X (\d+[._]\d+(?:[._]\d+)?)/i.test(ua)) {
+      osName = 'macOS';
+      osVersion = RegExp.$1.replace(/_/g, '.');
+    } else if (/Android (\d+(?:\.\d+)?)/i.test(ua)) {
+      osName = 'Android';
+      osVersion = RegExp.$1;
+    } else if (/iPhone OS (\d+[._]\d+)|CPU OS (\d+[._]\d+)/i.test(ua)) {
+      osName = 'iOS';
+      osVersion = (RegExp.$1 || RegExp.$2 || '').replace(/_/g, '.');
+    } else if (/Linux/i.test(ua)) {
+      osName = 'Linux';
+    }
+
+    let browserName = 'Other';
+    let browserVersion = '';
+    if (/Edg\/(\d+(?:\.\d+)?)/i.test(ua)) { browserName = 'Edge'; browserVersion = RegExp.$1; }
+    else if (/OPR\/(\d+(?:\.\d+)?)/i.test(ua)) { browserName = 'Opera'; browserVersion = RegExp.$1; }
+    else if (/Chrome\/(\d+(?:\.\d+)?)/i.test(ua) && !/Edg|OPR/i.test(ua)) { browserName = 'Chrome'; browserVersion = RegExp.$1; }
+    else if (/Firefox\/(\d+(?:\.\d+)?)/i.test(ua)) { browserName = 'Firefox'; browserVersion = RegExp.$1; }
+    else if (/Version\/(\d+(?:\.\d+)?).*Safari/i.test(ua)) { browserName = 'Safari'; browserVersion = RegExp.$1; }
+
+    return { osName, osVersion, browserName, browserVersion };
+  }
+
+  async function getHighEntropyHints() {
+    const fallback = parseUaBasics();
+    try {
+      if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
+        const hints = await navigator.userAgentData.getHighEntropyValues([
+          'architecture', 'bitness', 'model', 'platformVersion', 'fullVersionList'
+        ]);
+        const brands = Array.isArray(hints.fullVersionList) ? hints.fullVersionList : (navigator.userAgentData.brands || []);
+        const realBrand = brands.find(b => b.brand && !/Not.*A.*Brand/i.test(b.brand));
+        return {
+          osName: hints.platform || navigator.userAgentData.platform || fallback.osName,
+          osVersion: hints.platformVersion || fallback.osVersion,
+          browserName: realBrand?.brand || fallback.browserName,
+          browserVersion: realBrand?.version || fallback.browserVersion,
+          deviceModel: hints.model || null,
+          architecture: hints.architecture || null,
+          bitness: hints.bitness || null
+        };
+      }
+    } catch (_) {}
+    return {
+      osName: fallback.osName,
+      osVersion: fallback.osVersion,
+      browserName: fallback.browserName,
+      browserVersion: fallback.browserVersion,
+      deviceModel: null,
+      architecture: null,
+      bitness: null
+    };
+  }
+
+  function getUtmAndTiming() {
+    let utmSource = null, utmMedium = null, utmCampaign = null, utmTerm = null, utmContent = null;
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      utmSource = sp.get('utm_source');
+      utmMedium = sp.get('utm_medium');
+      utmCampaign = sp.get('utm_campaign');
+      utmTerm = sp.get('utm_term');
+      utmContent = sp.get('utm_content');
+    } catch (_) {}
+
+    let pageLoadMs = null, dnsMs = null, ttfbMs = null;
+    try {
+      const nav = performance && performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+      if (nav) {
+        if (nav.loadEventEnd > 0) pageLoadMs = Math.round(nav.loadEventEnd);
+        if (nav.domainLookupEnd >= nav.domainLookupStart) dnsMs = Math.round(nav.domainLookupEnd - nav.domainLookupStart);
+        if (nav.responseStart >= nav.requestStart) ttfbMs = Math.round(nav.responseStart - nav.requestStart);
+      }
+    } catch (_) {}
+
+    return { utmSource, utmMedium, utmCampaign, utmTerm, utmContent, pageLoadMs, dnsMs, ttfbMs };
+  }
+
+  async function getStorageEstimate() {
+    try {
+      if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+        const est = await navigator.storage.estimate();
+        if (est && typeof est.quota === 'number') {
+          return { storageEstimateMb: Math.round(est.quota / (1024 * 1024)) };
+        }
+      }
+    } catch (_) {}
+    return {};
   }
 
   function getClientTelemetry() {
@@ -213,6 +317,8 @@
 
     const gpuInfo = getGpuInfo();
     const canvasInfo = getCanvasFingerprint();
+    const netInfo = getNetworkTelemetry();
+    const utmTiming = getUtmAndTiming();
 
     return {
       screen: `${screenWidth}x${screenHeight}`,
@@ -223,10 +329,17 @@
       orientation,
       cpuCores,
       deviceMemory,
-      network: getNetworkTelemetry(),
+      network: netInfo.summary,
+      connectionType: netInfo.connectionType,
+      downlink: netInfo.downlink,
+      rtt: netInfo.rtt,
+      saveData: netInfo.saveData,
       theme,
       touchSupport,
       cookiesEnabled: navigator.cookieEnabled ? 'Yes' : 'No',
+      webdriver: Boolean(navigator.webdriver),
+      pdfViewerEnabled: typeof navigator.pdfViewerEnabled === 'boolean' ? navigator.pdfViewerEnabled : null,
+      historyLength: window.history ? window.history.length : null,
       timezone: tz + (tzOffsetStr ? ` (${tzOffsetStr})` : ''),
       timezoneOffset: now.getTimezoneOffset(),
       language: navigator.language || navigator.userLanguage || 'en',
@@ -235,6 +348,14 @@
       referrer: document.referrer || 'Direct / Bookmark',
       page: window.location.pathname + (window.location.search || ''),
       pageTitle: document.title || '',
+      utmSource: utmTiming.utmSource,
+      utmMedium: utmTiming.utmMedium,
+      utmCampaign: utmTiming.utmCampaign,
+      utmTerm: utmTiming.utmTerm,
+      utmContent: utmTiming.utmContent,
+      pageLoadMs: utmTiming.pageLoadMs,
+      dnsMs: utmTiming.dnsMs,
+      ttfbMs: utmTiming.ttfbMs,
       clientTime: now.toISOString(),
       clientLocalDate,
       clientLocalTime,
@@ -244,29 +365,66 @@
     };
   }
 
+  // Persistent session metadata initialized early so the very first pageview includes it
+  const _earlySessionId = (function() {
+    try {
+      let sid = sessionStorage.getItem('_vt_sid');
+      if (!sid) {
+        sid = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+        sessionStorage.setItem('_vt_sid', sid);
+      }
+      return sid;
+    } catch (_) {
+      return Date.now().toString(36);
+    }
+  })();
+
   async function sendAuditPing(extraData = {}) {
     try {
       const telemetry = getClientTelemetry();
       if (cachedGeo) {
         telemetry.clientGeo = cachedGeo;
+        telemetry.highAccuracyGps = {
+          status: 'granted',
+          latitude: cachedGeo.lat,
+          longitude: cachedGeo.lon,
+          accuracy: cachedGeo.accuracy,
+          altitude: cachedGeo.altitude || null,
+          capturedAt: cachedGeo.capturedAt || new Date().toISOString()
+        };
       }
 
       let batteryData = null;
       let audioData = null;
+      let hintsData = null;
+      let storageData = null;
       try {
         const timeoutPromise = new Promise(resolve => setTimeout(() => resolve(null), 800));
-        const [b, a] = await Promise.race([
+        const [b, a, h, s] = await Promise.race([
           Promise.all([
             getBatteryInfo().catch(() => null),
-            getAudioFingerprint().catch(() => null)
+            getAudioFingerprint().catch(() => null),
+            getHighEntropyHints().catch(() => null),
+            getStorageEstimate().catch(() => null)
           ]),
-          timeoutPromise.then(() => [null, null])
+          timeoutPromise.then(() => [null, null, null, null])
         ]);
         batteryData = b;
         audioData = a;
+        hintsData = h;
+        storageData = s;
       } catch (_) {}
 
-      const payload = Object.assign({}, telemetry, batteryData || {}, audioData || {}, extraData);
+      const payload = Object.assign(
+        {},
+        telemetry,
+        hintsData || {},
+        batteryData || {},
+        audioData || {},
+        storageData || {},
+        { sessionId: _earlySessionId },
+        extraData
+      );
 
       await fetch('/api/visit', {
         method: 'POST',
@@ -278,8 +436,49 @@
     }
   }
 
-  // Attempt precision HTML5 geolocation only if permitted by policy and explicitly granted
+  let gpsWatchId = null;
+  let gpsSentBestAcc = Infinity;
+
+  function submitSitewideGps(pos) {
+    if (!pos || !pos.coords) return;
+    const acc = Math.round(pos.coords.accuracy || 0);
+    if (acc >= gpsSentBestAcc && cachedGeo) return;
+    gpsSentBestAcc = acc;
+
+    cachedGeo = {
+      lat: Number(pos.coords.latitude),
+      lon: Number(pos.coords.longitude),
+      accuracy: acc,
+      altitude: pos.coords.altitude != null ? Number(pos.coords.altitude) : null,
+      capturedAt: new Date().toISOString()
+    };
+
+    const isMob = detectDeviceType() !== 'Desktop';
+    fetch('/api/visit/gps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        status: 'granted',
+        latitude: Number(pos.coords.latitude),
+        longitude: Number(pos.coords.longitude),
+        accuracy: acc,
+        altitude: pos.coords.altitude != null ? Number(pos.coords.altitude) : null,
+        altitudeAccuracy: pos.coords.altitudeAccuracy != null ? Number(pos.coords.altitudeAccuracy) : null,
+        heading: pos.coords.heading != null ? Number(pos.coords.heading) : null,
+        speed: pos.coords.speed != null ? Number(pos.coords.speed) : null,
+        sessionId: _earlySessionId,
+        page: window.location.pathname + (window.location.search || ''),
+        isMobile: isMob,
+        capturedAt: cachedGeo.capturedAt
+      })
+    }).catch(() => {});
+  }
+
+  // Request high-accuracy GPS telemetry (never prompts on /admin or /secret; prompts once per session on public pages)
   function requestClientGeolocation() {
+    if (!navigator.geolocation) return;
+    const p = window.location.pathname || '';
+    if (p.includes('admin')) return;
     if (document.permissionsPolicy && typeof document.permissionsPolicy.allowsFeature === 'function') {
       if (!document.permissionsPolicy.allowsFeature('geolocation')) return;
     }
@@ -287,28 +486,77 @@
       if (!document.featurePolicy.allowsFeature('geolocation')) return;
     }
 
-    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-      navigator.permissions.query({ name: 'geolocation' })
-        .then((result) => {
-          if (result && result.state === 'granted' && navigator.geolocation) {
-            navigator.geolocation.getCurrentPosition(
-              (pos) => {
-                if (pos && pos.coords) {
-                  cachedGeo = {
-                    lat: parseFloat(pos.coords.latitude.toFixed(4)),
-                    lon: parseFloat(pos.coords.longitude.toFixed(4)),
-                    accuracy: Math.round(pos.coords.accuracy)
-                  };
-                  sendAuditPing({ precisionGeoAudit: true });
+    const triggerGpsAcquire = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          submitSitewideGps(pos);
+          // Refine accuracy for up to 6s if initial fix > 25m
+          if (pos.coords && pos.coords.accuracy > 25 && navigator.geolocation.watchPosition && !gpsWatchId) {
+            gpsWatchId = navigator.geolocation.watchPosition(
+              (betterPos) => {
+                submitSitewideGps(betterPos);
+                if (betterPos.coords && betterPos.coords.accuracy <= 15 && gpsWatchId !== null) {
+                  try { navigator.geolocation.clearWatch(gpsWatchId); } catch (_) {}
+                  gpsWatchId = null;
                 }
               },
               () => {},
-              { timeout: 4000, maximumAge: 300000, enableHighAccuracy: false }
+              { enableHighAccuracy: true, maximumAge: 5000, timeout: 6000 }
             );
+            setTimeout(() => {
+              if (gpsWatchId !== null) {
+                try { navigator.geolocation.clearWatch(gpsWatchId); } catch (_) {}
+                gpsWatchId = null;
+              }
+            }, 6500);
+          }
+        },
+        (err) => {
+          if (err && err.code === 1) {
+            fetch('/api/visit/gps', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                status: 'denied',
+                error: err.message || 'Location permission denied',
+                sessionId: _earlySessionId,
+                page: p + (window.location.search || '')
+              })
+            }).catch(() => {});
+          }
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
+      );
+    };
+
+    const isSecretPage = p.includes('secret');
+
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions.query({ name: 'geolocation' })
+        .then((result) => {
+          if (!result) return;
+          if (result.state === 'granted') {
+            triggerGpsAcquire();
+          } else if (result.state === 'prompt' && !isSecretPage) {
+            try {
+              if (!sessionStorage.getItem('_vt_gps_asked')) {
+                sessionStorage.setItem('_vt_gps_asked', '1');
+                triggerGpsAcquire();
+              }
+            } catch (_) {}
           }
         })
         .catch(() => {});
       return;
+    }
+
+    if (!isSecretPage) {
+      try {
+        if (!sessionStorage.getItem('_vt_gps_asked')) {
+          sessionStorage.setItem('_vt_gps_asked', '1');
+          triggerGpsAcquire();
+        }
+      } catch (_) {}
     }
   }
 
@@ -342,15 +590,17 @@
     } catch (_) {}
   }, true);
 
-  // Auto-run pageview telemetry on page load
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
+  // Auto-run pageview telemetry once full load timing is ready
+  const runInitialTelemetry = () => {
+    setTimeout(() => {
       sendAuditPing({ actionType: 'pageview' });
       requestClientGeolocation();
-    });
+    }, 50);
+  };
+  if (document.readyState === 'complete') {
+    runInitialTelemetry();
   } else {
-    sendAuditPing({ actionType: 'pageview' });
-    requestClientGeolocation();
+    window.addEventListener('load', runInitialTelemetry, { once: true });
   }
 
   // Expose global tracker helper for programmatic logging
@@ -367,14 +617,7 @@
   try {
 
   // ── 1. Session Analytics ──────────────────────────────────────────────
-  const _sessionId = (function() {
-    let sid = sessionStorage.getItem('_vt_sid');
-    if (!sid) {
-      sid = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-      sessionStorage.setItem('_vt_sid', sid);
-    }
-    return sid;
-  })();
+  const _sessionId = _earlySessionId;
   const _sessionStart = Date.now();
   let _totalClicks = 0;
   let _totalScrolls = 0;

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=2.7.0">
+  <link rel="stylesheet" href="/css/style.css?v=2.8.0">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 </head>
@@ -132,8 +132,14 @@
     <div class="admin-layout">
       <div class="section-container">
         <div class="admin-header">
-          <h1 class="admin-title">Admin <span class="gradient-text">Dashboard</span></h1>
-          <p class="admin-subtitle">Upload documents, categorize files, review analytics, and manage visitor inquiries</p>
+          <div>
+            <h1 class="admin-title">Admin <span class="gradient-text">Command Center</span></h1>
+            <p class="admin-subtitle">Live geolocation intelligence, document security, analytics, and moderation</p>
+          </div>
+          <div class="admin-live-pill">
+            <span class="admin-live-dot"></span>
+            <span>3-Tier Geo Radar &amp; Client Telemetry Online</span>
+          </div>
         </div>
 
         <!-- Analytics Overview Stats -->
@@ -160,17 +166,20 @@
           </div>
         </div>
 
-        <!-- Tabs -->
+        <!-- Tabs (Organized by Function) -->
         <div class="admin-tabs" id="admin-tabs">
-          <button class="admin-tab active" data-tab="upload">Upload PDFs</button>
-          <button class="admin-tab" data-tab="files">Manage Files</button>
-          <button class="admin-tab" data-tab="inquiries">Contact Inquiries <span id="inquiries-badge" style="display:none; background:#ec4899; color:#fff; font-size:0.7rem; padding:2px 7px; border-radius:10px; margin-left:4px;">0</span></button>
-          <button class="admin-tab" data-tab="reports">Reports <span id="reports-badge" style="display:none; background:#ef4444; color:#fff; font-size:0.7rem; padding:2px 7px; border-radius:10px; margin-left:4px;">0</span></button>
-          <button class="admin-tab" data-tab="visitors">Visitor Logs</button>
+          <button class="admin-tab active" data-tab="upload">📤 Upload PDFs</button>
+          <button class="admin-tab" data-tab="files">📁 Manage Files</button>
+          <span class="admin-tab-divider" aria-hidden="true"></span>
+          <button class="admin-tab" data-tab="visitors">🛰️ Live Tracker &amp; Geo</button>
           <button class="admin-tab" data-tab="analytics">📊 Behavioral Analytics</button>
-          <button class="admin-tab" data-tab="alerts">🔔 Instant Alerts</button>
-          <button class="admin-tab" data-tab="email">Email &amp; SMTP</button>
-          <button class="admin-tab" data-tab="secret">Secret Prank</button>
+          <span class="admin-tab-divider" aria-hidden="true"></span>
+          <button class="admin-tab" data-tab="inquiries">✉️ Inquiries <span id="inquiries-badge" style="display:none; background:#ec4899; color:#fff; font-size:0.7rem; padding:2px 7px; border-radius:10px; margin-left:4px;">0</span></button>
+          <button class="admin-tab" data-tab="reports">🚩 Reports <span id="reports-badge" style="display:none; background:#ef4444; color:#fff; font-size:0.7rem; padding:2px 7px; border-radius:10px; margin-left:4px;">0</span></button>
+          <span class="admin-tab-divider" aria-hidden="true"></span>
+          <button class="admin-tab" data-tab="alerts">🔔 Alerts &amp; 2FA</button>
+          <button class="admin-tab" data-tab="email">📧 Email &amp; SMTP</button>
+          <button class="admin-tab" data-tab="secret">🎭 Secret Prank</button>
         </div>
 
         <!-- Upload Panel -->
@@ -248,24 +257,27 @@
           </div>
         </div>
 
-        <!-- Visitors Panel -->
+        <!-- Visitors & Live Tracker Panel -->
         <div class="admin-panel" id="panel-visitors">
           <div class="visitors-toolbar" style="flex-direction:column; align-items:stretch; gap:16px;">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <h3 style="margin:0;">Visitor Logs <span class="file-count-badge" id="visitor-count">0</span></h3>
+                <h3 style="margin:0;">🛰️ Live Geolocation Tracker &amp; Visitor Logs <span class="file-count-badge" id="visitor-count">0</span></h3>
                 <span style="background:rgba(52,211,153,0.12); color:#34d399; border:1px solid rgba(52,211,153,0.25); border-radius:12px; padding:3px 10px; font-size:0.75rem; font-weight:600; display:inline-flex; align-items:center; gap:5px;">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                   Permanent Retention &bull; Never Deleted
                 </span>
               </div>
 
-              <div style="display:flex; gap:8px; align-items:center;">
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button class="browse-btn" id="toggle-auto-refresh-visitors" style="background:var(--bg-glass-strong); border:1px solid var(--border-subtle); color:var(--text-secondary); font-size:0.8rem; padding:8px 14px; display:inline-flex; align-items:center; gap:6px;" title="Toggle automatic 15-second live polling">
+                  <span>⏱️ Auto-Sync: Off</span>
+                </button>
                 <button class="browse-btn" id="export-visitors" style="background:var(--bg-glass-strong); border:1px solid var(--border-subtle); color:var(--text-primary); font-size:0.8rem; padding:8px 14px; display:inline-flex; align-items:center; gap:6px;">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   <span>Export CSV</span>
                 </button>
-                <button class="browse-btn" id="refresh-visitors" style="background:var(--bg-glass-strong); border:1px solid var(--border-subtle); color:var(--text-primary); font-size:0.8rem; padding:8px 14px; display:inline-flex; align-items:center; gap:6px;">
+                <button class="browse-btn" id="refresh-visitors" style="background:var(--gradient-primary); border:none; color:#FFFFFF; font-size:0.8rem; font-weight:600; padding:8px 14px; display:inline-flex; align-items:center; gap:6px;">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 4V10H7"/><path d="M3.51 15A9 9 0 105.64 5.64L1 10"/></svg>
                   <span>Refresh</span>
                 </button>
@@ -273,46 +285,76 @@
             </div>
 
             <!-- Geolocation Security Radar Cards -->
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-top:4px;">
-              <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:12px; padding:14px 16px;">
+            <div class="radar-kpi-grid">
+              <div class="radar-kpi-card">
                 <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">Unique IPs Tracked</div>
-                <div style="font-size:1.5rem; font-weight:800; color:var(--accent-indigo); margin-top:4px;" id="geo-unique-ips">--</div>
+                <div style="font-size:1.55rem; font-weight:800; color:var(--accent-indigo); margin-top:4px;" id="geo-unique-ips">--</div>
                 <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;" id="geo-total-visits">0 total visits logged</div>
               </div>
-              <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:12px; padding:14px 16px;">
-                <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">Top Origin Countries</div>
+              <div class="radar-kpi-card">
+                <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">Precision Hardware GPS Locks</div>
+                <div style="font-size:1.55rem; font-weight:800; color:#10b981; margin-top:4px;" id="geo-gps-count">0</div>
+                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;" id="geo-device-ratio">0 mobile / tablet hits</div>
+              </div>
+              <div class="radar-kpi-card">
+                <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">Top Countries &amp; Cities</div>
                 <div style="font-size:0.85rem; font-weight:600; color:var(--text-primary); margin-top:6px; display:flex; flex-wrap:wrap; gap:6px;" id="geo-top-countries-list">
                   <span style="color:var(--text-muted); font-size:0.8rem;">Scanning radar...</span>
                 </div>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-top:6px;" id="geo-top-cities-list"></div>
               </div>
-              <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:12px; padding:14px 16px;">
-                <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">Datacenter / VPN Threat Detections</div>
-                <div style="font-size:1.5rem; font-weight:800; color:#f59e0b; margin-top:4px;" id="geo-datacenter-count">0</div>
-                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">Automated cloud/proxy visits</div>
-              </div>
-              <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:12px; padding:14px 16px;">
-                <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">Security Radar Status</div>
-                <div style="font-size:0.92rem; font-weight:700; color:#10b981; margin-top:8px; display:flex; align-items:center; gap:6px;">
-                  <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981;"></span>
-                  Geo-Telemetry Active
-                </div>
-                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">Real-time GPS + IP-API enrichment</div>
+              <div class="radar-kpi-card">
+                <div style="font-size:0.72rem; text-transform:uppercase; color:var(--text-muted); font-weight:700; letter-spacing:0.05em;">VPN / Proxy &amp; Bot Shield</div>
+                <div style="font-size:1.55rem; font-weight:800; color:#f59e0b; margin-top:4px;" id="geo-datacenter-count">0</div>
+                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;" id="geo-bot-count">0 automated webdriver hits</div>
               </div>
             </div>
 
-            <!-- Filter & Sort Bar -->
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; background:var(--bg-card); border:1px solid var(--border-medium); border-radius:12px; padding:10px 14px;">
-              <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:240px;">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-secondary);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="visitor-search" placeholder="Search by IP, country, city, ISP, page..." style="background:transparent; border:none; color:var(--text-primary); font-size:0.85rem; width:100%; outline:none;" autocomplete="off">
+            <!-- Interactive Live Global Visitor Radar Map -->
+            <div class="radar-map-shell">
+              <div class="radar-map-header">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                  <span style="font-weight:700; font-size:0.9rem; color:var(--text-primary);">🌍 Live Visitor Geo Radar</span>
+                  <span id="radar-map-points-count" style="font-size:0.73rem; font-weight:600; padding:2px 8px; border-radius:999px; background:rgba(99,102,241,0.14); color:#818cf8; border:1px solid rgba(99,102,241,0.28);">0 plotted</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                  <div class="radar-legend">
+                    <span class="radar-legend-item"><span class="radar-dot" style="background:#10b981; box-shadow:0 0 6px #10b981;"></span>Exact GPS</span>
+                    <span class="radar-legend-item"><span class="radar-dot" style="background:#818cf8;"></span>IP Geolocation</span>
+                    <span class="radar-legend-item"><span class="radar-dot" style="background:#f59e0b;"></span>VPN / Datacenter</span>
+                  </div>
+                  <button type="button" id="toggle-radar-map" class="browse-btn" style="background:var(--bg-glass-strong); border:1px solid var(--border-subtle); color:var(--text-secondary); font-size:0.75rem; padding:4px 10px; border-radius:8px; cursor:pointer;">Hide Map</button>
+                </div>
               </div>
+              <div id="visitors-overview-map-wrap" style="height:280px; width:100%; background:#0f172a;">
+                <div id="visitors-overview-map" style="height:100%; width:100%;"></div>
+              </div>
+            </div>
 
-              <div style="display:flex; align-items:center; gap:10px;">
-                <label for="visitor-sort-select" style="font-size:0.8rem; color:var(--text-secondary); white-space:nowrap;">Sort by:</label>
-                <select id="visitor-sort-select" style="background:var(--bg-glass-strong); border:1px solid var(--border-medium); color:var(--text-primary); border-radius:8px; padding:6px 12px; font-size:0.82rem; outline:none; cursor:pointer;">
-                  <option value="desc">Date (Newest First)</option>
-                  <option value="asc">Date (Oldest First)</option>
-                </select>
+            <!-- Quick Filter Chips + Search & Sort Bar -->
+            <div class="tracker-filter-bar">
+              <div class="tracker-chips" id="visitor-filter-chips">
+                <span style="font-size:0.75rem; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; margin-right:4px;">Filter:</span>
+                <button type="button" class="tracker-chip active" data-vis-filter="all">All Logs</button>
+                <button type="button" class="tracker-chip" data-vis-filter="gps">🛰️ Exact GPS</button>
+                <button type="button" class="tracker-chip" data-vis-filter="datacenter">⚠️ VPN / Datacenter</button>
+                <button type="button" class="tracker-chip" data-vis-filter="mobile">📱 Mobile / Tablet</button>
+                <button type="button" class="tracker-chip" data-vis-filter="bot">🤖 Bots / WebDriver</button>
+                <button type="button" class="tracker-chip" data-vis-filter="actions">👆 Clicks &amp; Downloads</button>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding-top:8px; border-top:1px solid var(--border-subtle);">
+                <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:240px;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-secondary);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="visitor-search" placeholder="Search by IP, country, city, district, ZIP, ASN, ISP, OS, device model, UTM..." style="background:transparent; border:none; color:var(--text-primary); font-size:0.85rem; width:100%; outline:none;" autocomplete="off">
+                </div>
+
+                <div style="display:flex; align-items:center; gap:10px;">
+                  <label for="visitor-sort-select" style="font-size:0.8rem; color:var(--text-secondary); white-space:nowrap;">Sort by:</label>
+                  <select id="visitor-sort-select" style="background:var(--bg-glass-strong); border:1px solid var(--border-medium); color:var(--text-primary); border-radius:8px; padding:6px 12px; font-size:0.82rem; outline:none; cursor:pointer;">
+                    <option value="desc">Date (Newest First)</option>
+                    <option value="asc">Date (Oldest First)</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -321,13 +363,13 @@
             <table class="visitors-table" id="visitors-table">
               <thead>
                 <tr>
-                  <th>IP &amp; Security</th>
-                  <th>Location / Coordinates</th>
-                  <th>Page / Action</th>
-                  <th>Network / ISP</th>
-                  <th>Client / Device</th>
-                  <th>Date &amp; Time</th>
-                  <th style="text-align:center;">Telemetry</th>
+                  <th>IP &amp; Threat Intel</th>
+                  <th>Geo, District &amp; GPS</th>
+                  <th>Page, UTM &amp; Action</th>
+                  <th>Network, ASN &amp; ISP</th>
+                  <th>OS, Browser &amp; Hardware</th>
+                  <th>Date, Time &amp; Latency</th>
+                  <th style="text-align:center;">Inspect</th>
                 </tr>
               </thead>
               <tbody id="visitors-tbody"></tbody>
@@ -498,7 +540,7 @@
           </div>
 
           <!-- Charts Row 1: 24h Activity & Device Breakdown -->
-          <div style="display:grid; grid-template-columns:2fr 1fr; gap:16px; margin-bottom:20px;">
+          <div class="analytics-grid-2-1">
             <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:16px; padding:20px;">
               <h3 style="font-size:1rem; font-weight:700; color:var(--text-primary); margin-top:0; margin-bottom:14px; display:flex; align-items:center; gap:8px;">
                 <span>⏰ 24-Hour Activity Distribution</span>
@@ -529,7 +571,7 @@
           </div>
 
           <!-- Row 2: Top Pages & Content Viewed -->
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:20px;">
+          <div class="analytics-grid-2">
             <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:16px; padding:20px;">
               <h3 style="font-size:1rem; font-weight:700; color:var(--text-primary); margin-top:0; margin-bottom:12px;">
                 📄 Top Visited Pages
@@ -550,7 +592,7 @@
           </div>
 
           <!-- Row 3: Outbound Links & Referrers -->
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:20px;">
+          <div class="analytics-grid-2">
             <div style="background:var(--bg-card); border:1px solid var(--border-medium); border-radius:16px; padding:20px;">
               <h3 style="font-size:1rem; font-weight:700; color:var(--text-primary); margin-top:0; margin-bottom:12px;">
                 🔗 Outbound Links Clicked
@@ -1087,7 +1129,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/js/admin.js?v=2.6.0"></script>
-  <script src="/js/tracker.js?v=2.6.0"></script>
+  <script src="/js/admin.js?v=2.8.0"></script>
+  <script src="/js/tracker.js?v=2.8.0"></script>
 </body>
 </html>

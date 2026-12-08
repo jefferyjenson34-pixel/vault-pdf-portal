@@ -356,7 +356,12 @@
         if (tab.getAttribute('data-tab') === 'files') loadFiles();
         if (tab.getAttribute('data-tab') === 'inquiries') loadInquiries();
         if (tab.getAttribute('data-tab') === 'reports') loadReports();
-        if (tab.getAttribute('data-tab') === 'visitors') loadVisitors();
+        if (tab.getAttribute('data-tab') === 'visitors') {
+          loadVisitors();
+          setTimeout(() => {
+            if (overviewRadarMap) overviewRadarMap.invalidateSize();
+          }, 150);
+        }
         if (tab.getAttribute('data-tab') === 'analytics') loadAnalytics();
         if (tab.getAttribute('data-tab') === 'alerts') {
           loadAlertConfig();
@@ -729,10 +734,14 @@
   let geoStats = null;
   let currentVisitorSort = 'desc';
   let currentVisitorSearch = '';
+  let currentVisitorFilter = 'all';
   let activeTelemetryRecord = null;
   let leafletGpsMap = null;
   let leafletGpsMarker = null;
   let leafletGpsCircle = null;
+  let overviewRadarMap = null;
+  let overviewRadarLayer = null;
+  let visitorAutoRefreshTimer = null;
 
   // High-accuracy GPS classification based on device-reported radius (in metres)
   function getGpsAccuracyClassification(accuracy) {
@@ -791,6 +800,19 @@
 
     let filtered = allVisitors.slice();
 
+    // 0. Quick Filter Chip
+    if (currentVisitorFilter === 'gps') {
+      filtered = filtered.filter(v => v.highAccuracyGps && v.highAccuracyGps.status === 'granted');
+    } else if (currentVisitorFilter === 'datacenter') {
+      filtered = filtered.filter(v => Boolean(v.isDatacenter || v.isProxy || v.isHosting));
+    } else if (currentVisitorFilter === 'mobile') {
+      filtered = filtered.filter(v => v.deviceType === 'Mobile' || v.deviceType === 'Tablet');
+    } else if (currentVisitorFilter === 'bot') {
+      filtered = filtered.filter(v => Boolean(v.webdriver));
+    } else if (currentVisitorFilter === 'actions') {
+      filtered = filtered.filter(v => ['click', 'download', 'share_view', 'gps_location_lock'].includes(v.actionType) || Boolean(v.clickTarget));
+    }
+
     // 1. Search Filter (multi-attribute, high-fidelity)
     if (currentVisitorSearch) {
       const q = currentVisitorSearch.toLowerCase();
@@ -799,9 +821,16 @@
         const page = (v.page || '').toLowerCase();
         const country = (v.country || '').toLowerCase();
         const city = (v.city || '').toLowerCase();
+        const district = (v.district || '').toLowerCase();
+        const zip = (v.zip || '').toLowerCase();
         const region = (v.region || '').toLowerCase();
         const isp = (v.isp || v.org || '').toLowerCase();
-        const browser = parseBrowser(v.userAgent).toLowerCase();
+        const asn = (v.asNumber || '').toLowerCase();
+        const browser = (v.browserName || parseBrowser(v.userAgent)).toLowerCase();
+        const os = (v.osName || v.platform || '').toLowerCase();
+        const model = (v.deviceModel || '').toLowerCase();
+        const utm = (v.utmSource || v.utmCampaign || '').toLowerCase();
+        const addr = (v.resolvedAddress || v.highAccuracyGps?.resolvedAddress || '').toLowerCase();
         const device = (v.deviceType || '').toLowerCase();
         const action = (v.actionType || '').toLowerCase();
         const click = (v.clickTarget || '').toLowerCase();
@@ -818,8 +847,10 @@
         const gpsClassStr = (v.highAccuracyGps?.accuracyClass || '').toLowerCase();
         const gpsStatus = (v.highAccuracyGps?.status || '').toLowerCase();
         return ip.includes(q) || page.includes(q) || country.includes(q) ||
-               city.includes(q) || region.includes(q) || isp.includes(q) ||
-               browser.includes(q) || device.includes(q) || action.includes(q) ||
+               city.includes(q) || district.includes(q) || zip.includes(q) || region.includes(q) ||
+               isp.includes(q) || asn.includes(q) || browser.includes(q) || os.includes(q) ||
+               model.includes(q) || utm.includes(q) || addr.includes(q) ||
+               device.includes(q) || action.includes(q) ||
                click.includes(q) || net.includes(q) || sDate.includes(q) ||
                sTime.includes(q) || cDate.includes(q) || cTime.includes(q) ||
                tz.includes(q) || dateStr.includes(q) ||
@@ -857,35 +888,45 @@
     if (emptyEl) emptyEl.style.display = 'none';
 
     tbody.innerHTML = filtered.map(v => {
-      const isDc = Boolean(v.isDatacenter);
+      const isDc = Boolean(v.isDatacenter || v.isProxy || v.isHosting);
       const securityBadge = isDc
-        ? `<span style="display:inline-block; font-size:0.68rem; font-weight:700; color:#f59e0b; background:rgba(245,158,11,0.15); border:1px solid rgba(245,158,11,0.3); border-radius:4px; padding:1px 6px; margin-left:4px;">⚠️ Datacenter</span>`
-        : `<span style="display:inline-block; font-size:0.68rem; font-weight:700; color:#10b981; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.25); border-radius:4px; padding:1px 6px; margin-left:4px;">🟢 Residential</span>`;
+        ? `<span style="display:inline-block; font-size:0.68rem; font-weight:700; color:#f59e0b; background:rgba(245,158,11,0.15); border:1px solid rgba(245,158,11,0.3); border-radius:4px; padding:1px 6px; margin-left:4px;">⚠️ ${v.isProxy ? 'Proxy/VPN' : 'Datacenter'}</span>`
+        : `<span style="display:inline-block; font-size:0.68rem; font-weight:700; color:#10b981; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.25); border-radius:4px; padding:1px 6px; margin-left:4px;">🟢 ${v.isMobileCarrier ? 'Carrier' : 'Residential'}</span>`;
+      const botBadge = v.webdriver
+        ? `<span style="display:inline-block; font-size:0.66rem; font-weight:700; color:#f43f5e; background:rgba(244,63,94,0.14); border:1px solid rgba(244,63,94,0.3); border-radius:4px; padding:1px 5px; margin-left:4px;">🤖 Bot</span>`
+        : '';
 
       const deviceTypeBadge = v.deviceType
         ? `<span style="display:inline-block; font-size:0.68rem; font-weight:600; padding:1px 6px; border-radius:4px; background:rgba(99,102,241,0.12); color:#818cf8; border:1px solid rgba(99,102,241,0.25);">${v.deviceType === 'Mobile' ? '📱 Mobile' : v.deviceType === 'Tablet' ? '📟 Tablet' : '💻 Desktop'}</span>`
         : '';
 
-      const platformInfo = (v.platform || v.screen)
-        ? `<div style="font-size:0.72rem; color:var(--text-muted); margin-top:3px;">${escapeHtml(v.platform || '')}${v.screen ? ' &bull; ' + escapeHtml(v.screen) : ''}</div>`
+      const osLabel = v.osName ? `${v.osName}${v.osVersion ? ' ' + v.osVersion : ''}` : (v.platform || '');
+      const hwParts = [v.deviceModel, osLabel, v.screen].filter(Boolean);
+      const platformInfo = hwParts.length > 0
+        ? `<div style="font-size:0.72rem; color:var(--text-muted); margin-top:3px;">${hwParts.map(p => escapeHtml(p)).join(' &bull; ')}</div>`
         : '';
 
+      const locationDistrict = v.district ? `${escapeHtml(v.district)}, ` : '';
       const locationCity = v.city ? escapeHtml(v.city) : 'Unknown City';
       const locationRegion = v.region ? `, ${escapeHtml(v.region)}` : '';
+      const zipBadge = v.zip ? ` <span style="font-size:0.68rem; color:var(--text-muted); font-family:monospace;">(${escapeHtml(v.zip)})</span>` : '';
       const flagEmoji = v.flag || '🌐';
       const countryName = escapeHtml(v.country || 'Unknown Country');
 
       const mapLink = (v.lat && v.lon)
         ? `<a href="https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lon}#map=12/${v.lat}/${v.lon}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; gap:3px; font-size:0.72rem; color:var(--accent-indigo); text-decoration:none; margin-top:2px;">
-            <span>📍 ${Number(v.lat).toFixed(2)}, ${Number(v.lon).toFixed(2)}</span>
+            <span>📍 ${Number(v.lat).toFixed(4)}, ${Number(v.lon).toFixed(4)}</span>
             <span style="font-size:0.65rem;">↗</span>
            </a>`
         : '';
 
       const ispName = escapeHtml(v.isp || v.org || 'Internal / Private Host');
+      const asnText = v.asNumber ? `<div style="font-size:0.7rem; color:#818cf8; font-family:monospace; margin-top:2px;">${escapeHtml(v.asNumber)}${v.geoProvider ? ' • ' + escapeHtml(v.geoProvider) : ''}</div>` : '';
       const tzText = v.timezone ? `<div style="font-size:0.72rem; color:var(--text-muted);">🕒 ${escapeHtml(v.timezone)}</div>` : '';
       const networkText = v.network ? `<div style="font-size:0.72rem; color:var(--text-muted);">📶 ${escapeHtml(v.network)}</div>` : '';
       const langText = v.language ? `<div style="font-size:0.72rem; color:var(--text-muted);">🌐 ${escapeHtml(v.language)}</div>` : '';
+      const utmText = v.utmSource ? `<div style="font-size:0.68rem; color:#38bdf8; margin-top:2px;">🏷️ utm: ${escapeHtml(v.utmSource)}${v.utmCampaign ? '/' + escapeHtml(v.utmCampaign) : ''}</div>` : '';
+      const latencyBadge = v.pageLoadMs ? `<span style="display:inline-block; font-size:0.66rem; color:#34d399; background:rgba(16,185,129,0.1); border-radius:4px; padding:1px 5px; margin-left:4px;">⚡${v.pageLoadMs}ms</span>` : '';
       const refText = v.referrer ? `<div style="font-size:0.7rem; color:var(--text-muted); margin-top:3px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(v.referrer)}">ref: ${escapeHtml(v.referrer)}</div>` : '';
 
       // Date & Time Telemetry Formatting
@@ -928,8 +969,8 @@
                   Map ↗
                 </button>
               </div>
-              <div class="gps-street-addr" data-lat="${Number(v.highAccuracyGps.latitude)}" data-lon="${Number(v.highAccuracyGps.longitude)}" style="font-size:0.68rem; color:#38bdf8; margin-top:3px; line-height:1.35; font-weight:600;">
-                📍 Street Address: <span class="addr-val" style="color:var(--text-secondary); font-weight:400;">Resolving...</span>
+              <div class="${(v.resolvedAddress || v.highAccuracyGps?.resolvedAddress) ? 'gps-street-addr-ready' : 'gps-street-addr'}" data-lat="${Number(v.highAccuracyGps.latitude)}" data-lon="${Number(v.highAccuracyGps.longitude)}" style="font-size:0.68rem; color:#38bdf8; margin-top:3px; line-height:1.35; font-weight:600;">
+                📍 Address: <span class="addr-val" style="color:var(--text-primary); font-weight:500;">${escapeHtml(v.resolvedAddress || v.highAccuracyGps?.resolvedAddress || 'Resolving...')}</span>
               </div>
             </div>
             <div style="font-size:0.68rem; color:var(--text-muted); margin-top:2px;" title="Approximate IP location (never substituted for GPS)">
@@ -969,6 +1010,7 @@
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <span class="ip-badge">${escapeHtml(v.ip)}</span>
               ${securityBadge}
+              ${botBadge}
             </div>
             <div style="display:flex; align-items:center; gap:6px; margin-top:3px; flex-wrap:wrap;">
               ${deviceTypeBadge}
@@ -976,9 +1018,9 @@
             </div>
           </td>
           <td>
-            <div style="font-weight:600; color:var(--text-primary); display:flex; align-items:center; gap:6px;">
+            <div style="font-weight:600; color:var(--text-primary); display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <span>${flagEmoji}</span>
-              <span>${locationCity}${locationRegion}</span>
+              <span>${locationDistrict}${locationCity}${locationRegion}${zipBadge}</span>
             </div>
             <div style="font-size:0.74rem; color:var(--text-muted);">${countryName}</div>
             ${gpsLocationHtml ? gpsLocationHtml : mapLink}
@@ -988,15 +1030,17 @@
             <div>
               <span class="page-badge">${escapeHtml(v.page || '/')}</span>
             </div>
+            ${utmText}
             ${refText}
           </td>
           <td>
             <div style="font-size:0.8rem; color:var(--text-primary); font-weight:500;">${ispName}</div>
+            ${asnText}
             ${networkText}
             ${tzText}
           </td>
           <td>
-            <div style="font-size:0.82rem; color:var(--text-primary); font-weight:500;">${escapeHtml(parseBrowser(v.userAgent))}</div>
+            <div style="font-size:0.82rem; color:var(--text-primary); font-weight:500;">${escapeHtml(v.browserName ? `${v.browserName}${v.browserVersion ? ' ' + v.browserVersion : ''}` : parseBrowser(v.userAgent))}</div>
             ${platformInfo}
             ${langText}
           </td>
@@ -1008,7 +1052,7 @@
               </div>
               <div style="font-weight:600; color:#818cf8; font-size:0.8rem; display:flex; align-items:center; gap:5px; white-space:nowrap;">
                 <span>⏰</span>
-                <span>${sTime}</span>
+                <span>${sTime}${latencyBadge}</span>
               </div>
               ${clientTimeHtml}
               <div style="margin-top:2px;">
@@ -1157,7 +1201,7 @@
         ${v.highAccuracyGps.status === 'granted' ? `
         <div style="background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.2); border-radius:8px; padding:10px 14px; margin-bottom:12px;">
           <div style="font-size:0.72rem; text-transform:uppercase; font-weight:700; color:#38bdf8;">📍 Reverse Geocoded Street Address</div>
-          <div id="details-modal-gps-addr" style="font-size:0.92rem; font-weight:700; color:var(--text-primary); margin-top:3px;">Resolving exact street address...</div>
+          <div id="details-modal-gps-addr" style="font-size:0.92rem; font-weight:700; color:var(--text-primary); margin-top:3px;">${escapeHtml(v.resolvedAddress || v.highAccuracyGps.resolvedAddress || 'Resolving exact street address...')}</div>
         </div>
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px;">
           <div>
@@ -1223,15 +1267,16 @@
             </div>
           </div>
           <div>
-            <div style="font-size:0.72rem; color:var(--text-muted);">IP City &amp; Region:</div>
+            <div style="font-size:0.72rem; color:var(--text-muted);">IP City, District &amp; Region:</div>
             <div style="font-weight:600; color:var(--text-primary);">
-              ${v.flag || '🌐'} ${escapeHtml(v.city || 'Unknown')}, ${escapeHtml(v.region || '')}
+              ${v.flag || '🌐'} ${v.district ? escapeHtml(v.district) + ', ' : ''}${escapeHtml(v.city || 'Unknown')}, ${escapeHtml(v.region || '')}
             </div>
-            <div style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(v.country || '')} (${escapeHtml(v.countryCode || '')}) ${escapeHtml(v.zip || '')}</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(v.country || '')} (${escapeHtml(v.countryCode || '')}) ${escapeHtml(v.zip || '')}${v.geoProvider ? ' • ' + escapeHtml(v.geoProvider) : ''}</div>
           </div>
           <div>
-            <div style="font-size:0.72rem; color:var(--text-muted);">ISP / Organization:</div>
+            <div style="font-size:0.72rem; color:var(--text-muted);">ISP / ASN / Organization:</div>
             <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(v.isp || v.org || 'Unknown')}</div>
+            ${v.asNumber ? `<div style="font-size:0.72rem; font-family:monospace; color:#818cf8;">${escapeHtml(v.asNumber)}${v.reverseDns ? ' • ' + escapeHtml(v.reverseDns) : ''}</div>` : ''}
           </div>
           <div>
             <div style="font-size:0.72rem; color:var(--text-muted);">IP Approximate Coordinates:</div>
@@ -1287,9 +1332,19 @@
             <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(v.touchSupport || 'N/A')}</div>
           </div>
           <div>
-            <div style="font-size:0.72rem; color:var(--text-muted);">Browser &amp; OS:</div>
-            <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(parseBrowser(v.userAgent))} on ${escapeHtml(v.platform || 'Unknown')}</div>
+            <div style="font-size:0.72rem; color:var(--text-muted);">Browser &amp; OS (Client Hints):</div>
+            <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(v.browserName ? `${v.browserName}${v.browserVersion ? ' ' + v.browserVersion : ''}` : parseBrowser(v.userAgent))} on ${escapeHtml(v.osName ? `${v.osName}${v.osVersion ? ' ' + v.osVersion : ''}` : (v.platform || 'Unknown'))}</div>
+            ${(v.deviceModel || v.architecture) ? `<div style="font-size:0.72rem; color:var(--text-muted);">${[v.deviceModel, v.architecture ? `${v.architecture} ${v.bitness || ''}-bit`.trim() : ''].filter(Boolean).map(escapeHtml).join(' • ')}</div>` : ''}
           </div>
+          <div>
+            <div style="font-size:0.72rem; color:var(--text-muted);">Page Timing &amp; Bot Check:</div>
+            <div style="font-weight:600; color:${v.webdriver ? '#f43f5e' : '#34d399'};">${v.webdriver ? '🤖 Automated WebDriver' : '✅ Human Browser'}${v.pageLoadMs ? ` • Load ${v.pageLoadMs}ms` : ''}${v.ttfbMs ? ` (TTFB ${v.ttfbMs}ms)` : ''}</div>
+          </div>
+          ${v.utmSource ? `
+          <div>
+            <div style="font-size:0.72rem; color:var(--text-muted);">Campaign Attribution (UTM):</div>
+            <div style="font-weight:600; color:#38bdf8;">${escapeHtml(v.utmSource)}${v.utmMedium ? ' / ' + escapeHtml(v.utmMedium) : ''}${v.utmCampaign ? ' / ' + escapeHtml(v.utmCampaign) : ''}</div>
+          </div>` : ''}
           <div>
             <div style="font-size:0.72rem; color:var(--text-muted);">Preferred Theme:</div>
             <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(v.theme || 'Unknown')}</div>
@@ -1334,7 +1389,7 @@
 
     if (v.highAccuracyGps && v.highAccuracyGps.status === 'granted') {
       const dAddr = document.getElementById('details-modal-gps-addr');
-      if (dAddr) {
+      if (dAddr && !v.resolvedAddress && !v.highAccuracyGps.resolvedAddress) {
         getStreetAddress(v.highAccuracyGps.latitude, v.highAccuracyGps.longitude).then(addr => {
           const el = document.getElementById('details-modal-gps-addr');
           if (el) el.textContent = addr || 'Exact street address could not be resolved';
@@ -1668,12 +1723,19 @@
     if (!stats) return;
     const uniqueEl = document.getElementById('geo-unique-ips');
     const totalVisitsEl = document.getElementById('geo-total-visits');
+    const gpsCountEl = document.getElementById('geo-gps-count');
+    const deviceRatioEl = document.getElementById('geo-device-ratio');
     const dcEl = document.getElementById('geo-datacenter-count');
+    const botCountEl = document.getElementById('geo-bot-count');
     const topCountriesEl = document.getElementById('geo-top-countries-list');
+    const topCitiesEl = document.getElementById('geo-top-cities-list');
 
     if (uniqueEl) uniqueEl.textContent = stats.uniqueVisitors || 0;
     if (totalVisitsEl) totalVisitsEl.textContent = `${stats.totalLogs || allVisitors.length} total visits logged`;
+    if (gpsCountEl) gpsCountEl.textContent = stats.gpsAcquiredCount || 0;
+    if (deviceRatioEl) deviceRatioEl.textContent = `${stats.mobileCount || 0} mobile / tablet hits`;
     if (dcEl) dcEl.textContent = `${stats.datacenterCount || 0} detected`;
+    if (botCountEl) botCountEl.textContent = `${stats.botCount || 0} automated webdriver hits`;
 
     if (topCountriesEl && Array.isArray(stats.topCountries)) {
       if (stats.topCountries.length === 0) {
@@ -1687,6 +1749,76 @@
         `).join('');
       }
     }
+
+    if (topCitiesEl && Array.isArray(stats.topCities) && stats.topCities.length > 0) {
+      topCitiesEl.innerHTML = '🏙️ Cities: ' + stats.topCities.slice(0, 3).map(c => `${escapeHtml(c.city)} (${c.count})`).join(' • ');
+    } else if (topCitiesEl) {
+      topCitiesEl.textContent = '';
+    }
+
+    if (Array.isArray(stats.recentGeoPoints)) {
+      renderOverviewRadarMap(stats.recentGeoPoints);
+    }
+  }
+
+  function renderOverviewRadarMap(points) {
+    const mapEl = document.getElementById('visitors-overview-map');
+    const countBadge = document.getElementById('radar-map-points-count');
+    if (countBadge) countBadge.textContent = `${(points || []).length} plotted`;
+    if (!mapEl || typeof L === 'undefined') return;
+
+    if (!overviewRadarMap) {
+      overviewRadarMap = L.map(mapEl, { zoomControl: true, attributionControl: false }).setView([20, 0], 2);
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        subdomains: 'abcd',
+        maxZoom: 19
+      }).addTo(overviewRadarMap);
+      overviewRadarLayer = L.layerGroup().addTo(overviewRadarMap);
+    }
+
+    overviewRadarLayer.clearLayers();
+    const bounds = [];
+
+    (points || []).forEach(pt => {
+      if (pt.lat == null || pt.lon == null || isNaN(pt.lat) || isNaN(pt.lon)) return;
+      const lat = Number(pt.lat);
+      const lon = Number(pt.lon);
+      bounds.push([lat, lon]);
+
+      const color = pt.isGps ? '#10b981' : (pt.isDatacenter ? '#f59e0b' : '#818cf8');
+      const marker = L.circleMarker([lat, lon], {
+        radius: pt.isGps ? 7 : 5,
+        color: '#ffffff',
+        weight: 1.5,
+        fillColor: color,
+        fillOpacity: 0.9
+      });
+
+      const locLabel = pt.address || [pt.district, pt.city, pt.country].filter(Boolean).join(', ');
+      const gpsTag = pt.isGps
+        ? `<div style="color:#10b981; font-weight:700; margin-top:3px;">🛰️ Hardware GPS (±${Math.round(pt.accuracy || 0)}m)</div>`
+        : `<div style="color:#818cf8; font-weight:600; margin-top:3px;">🌐 IP Geolocation</div>`;
+
+      marker.bindPopup(`
+        <div style="font-family:Inter, sans-serif; font-size:12px; min-width:190px; color:#0f172a;">
+          <div style="font-weight:800; font-size:13px;">${escapeHtml(pt.flag || '🌐')} ${escapeHtml(pt.ip || 'Unknown')}</div>
+          <div style="margin-top:2px; color:#334155;">${escapeHtml(locLabel)}</div>
+          ${gpsTag}
+          <div style="margin-top:4px; font-size:11px; color:#475569;">ISP: ${escapeHtml(pt.isp || 'Unknown')}</div>
+          <div style="font-size:11px; color:#475569;">Device: ${escapeHtml(pt.deviceType || '')} ${escapeHtml(pt.osName || '')} ${escapeHtml(pt.browserName || '')}</div>
+        </div>
+      `);
+      marker.addTo(overviewRadarLayer);
+    });
+
+    if (bounds.length > 0) {
+      try {
+        overviewRadarMap.fitBounds(bounds, { padding: [30, 30], maxZoom: 6 });
+      } catch (_) {}
+    }
+    setTimeout(() => {
+      if (overviewRadarMap) overviewRadarMap.invalidateSize();
+    }, 100);
   }
 
   // ─── Export Visitors to CSV (Comprehensive Enriched Telemetry) ────
@@ -1702,25 +1834,35 @@
       'Country',
       'Country Code',
       'City',
+      'District',
       'Region',
+      'ZIP / Postal',
       'Latitude',
       'Longitude',
       'ISP / Org',
+      'ASN',
+      'Geo Provider',
       'GPS Status',
       'GPS Latitude',
       'GPS Longitude',
       'GPS Accuracy Radius (m)',
       'GPS Accuracy Category',
+      'Resolved Street Address',
       'GPS Altitude',
       'GPS Altitude Accuracy',
       'GPS Captured At',
       'Action Type',
       'Clicked Target',
       'Page URL',
+      'UTM Source',
       'Referrer',
       'Device Type',
+      'Device Model',
       'Browser',
+      'OS',
       'Platform',
+      'Bot / WebDriver',
+      'Page Load (ms)',
       'Screen Resolution',
       'Viewport',
       'CPU Cores',
@@ -1748,25 +1890,35 @@
       `"${(v.country || '').replace(/"/g, '""')}"`,
       `"${(v.countryCode || '').replace(/"/g, '""')}"`,
       `"${(v.city || '').replace(/"/g, '""')}"`,
+      `"${(v.district || '').replace(/"/g, '""')}"`,
       `"${(v.region || '').replace(/"/g, '""')}"`,
+      `"${(v.zip || '').replace(/"/g, '""')}"`,
       `"${v.lat != null ? v.lat : ''}"`,
       `"${v.lon != null ? v.lon : ''}"`,
       `"${(v.isp || v.org || '').replace(/"/g, '""')}"`,
+      `"${(v.asNumber || '').replace(/"/g, '""')}"`,
+      `"${(v.geoProvider || '').replace(/"/g, '""')}"`,
       `"${v.highAccuracyGps?.status || 'Not Acquired'}"`,
       `"${v.highAccuracyGps?.latitude != null ? v.highAccuracyGps.latitude : ''}"`,
       `"${v.highAccuracyGps?.longitude != null ? v.highAccuracyGps.longitude : ''}"`,
       `"${v.highAccuracyGps?.accuracy != null ? v.highAccuracyGps.accuracy : ''}"`,
       `"${(v.highAccuracyGps?.accuracyClass || (v.highAccuracyGps?.accuracy != null ? getGpsAccuracyClassification(v.highAccuracyGps.accuracy).category : '')).replace(/"/g, '""')}"`,
+      `"${(v.resolvedAddress || v.highAccuracyGps?.resolvedAddress || '').replace(/"/g, '""')}"`,
       `"${v.highAccuracyGps?.altitude != null ? v.highAccuracyGps.altitude : ''}"`,
       `"${v.highAccuracyGps?.altitudeAccuracy != null ? v.highAccuracyGps.altitudeAccuracy : ''}"`,
       `"${v.highAccuracyGps?.capturedAt || ''}"`,
       `"${(v.actionType || 'pageview').replace(/"/g, '""')}"`,
       `"${(v.clickTarget || '').replace(/"/g, '""')}"`,
       `"${(v.page || '/').replace(/"/g, '""')}"`,
+      `"${(v.utmSource || '').replace(/"/g, '""')}"`,
       `"${(v.referrer || '').replace(/"/g, '""')}"`,
       `"${(v.deviceType || '').replace(/"/g, '""')}"`,
-      `"${parseBrowser(v.userAgent)}"`,
+      `"${(v.deviceModel || '').replace(/"/g, '""')}"`,
+      `"${(v.browserName ? `${v.browserName} ${v.browserVersion || ''}`.trim() : parseBrowser(v.userAgent)).replace(/"/g, '""')}"`,
+      `"${(v.osName ? `${v.osName} ${v.osVersion || ''}`.trim() : '').replace(/"/g, '""')}"`,
       `"${(v.platform || '').replace(/"/g, '""')}"`,
+      `"${v.webdriver ? 'Yes' : 'No'}"`,
+      `"${v.pageLoadMs != null ? v.pageLoadMs : ''}"`,
       `"${(v.screen || '').replace(/"/g, '""')}"`,
       `"${(v.viewport || '').replace(/"/g, '""')}"`,
       `"${(v.cpuCores || '').replace(/"/g, '""')}"`,
@@ -1830,6 +1982,57 @@
     const exportBtn = document.getElementById('export-visitors');
     if (exportBtn) {
       exportBtn.addEventListener('click', exportVisitorsCSV);
+    }
+
+    const filterChipsWrap = document.getElementById('visitor-filter-chips');
+    if (filterChipsWrap) {
+      filterChipsWrap.addEventListener('click', (e) => {
+        const chip = e.target.closest('.tracker-chip');
+        if (!chip) return;
+        filterChipsWrap.querySelectorAll('.tracker-chip').forEach(c => c.classList.remove('active'));
+        chip.classList.add('active');
+        currentVisitorFilter = chip.getAttribute('data-vis-filter') || 'all';
+        renderVisitorsTable();
+      });
+    }
+
+    const toggleMapBtn = document.getElementById('toggle-radar-map');
+    const mapWrap = document.getElementById('visitors-overview-map-wrap');
+    if (toggleMapBtn && mapWrap) {
+      toggleMapBtn.addEventListener('click', () => {
+        const hidden = mapWrap.style.display === 'none';
+        mapWrap.style.display = hidden ? 'block' : 'none';
+        toggleMapBtn.textContent = hidden ? 'Hide Map' : 'Show Map';
+        if (hidden && overviewRadarMap) {
+          setTimeout(() => overviewRadarMap.invalidateSize(), 100);
+        }
+      });
+    }
+
+    const autoRefreshBtn = document.getElementById('toggle-auto-refresh-visitors');
+    if (autoRefreshBtn) {
+      autoRefreshBtn.addEventListener('click', () => {
+        if (visitorAutoRefreshTimer) {
+          clearInterval(visitorAutoRefreshTimer);
+          visitorAutoRefreshTimer = null;
+          autoRefreshBtn.innerHTML = '<span>⏱️ Auto-Sync: Off</span>';
+          autoRefreshBtn.style.borderColor = 'var(--border-subtle)';
+          autoRefreshBtn.style.color = 'var(--text-secondary)';
+          showToast('Live auto-sync paused', 'success');
+        } else {
+          loadVisitors();
+          visitorAutoRefreshTimer = setInterval(() => {
+            const visitorsPanel = document.getElementById('panel-visitors');
+            if (visitorsPanel && visitorsPanel.classList.contains('active')) {
+              loadVisitors();
+            }
+          }, 15000);
+          autoRefreshBtn.innerHTML = '<span>🟢 Auto-Sync: 15s</span>';
+          autoRefreshBtn.style.borderColor = 'rgba(16,185,129,0.45)';
+          autoRefreshBtn.style.color = '#34d399';
+          showToast('Live tracker auto-sync enabled (every 15s)', 'success');
+        }
+      });
     }
 
     initTelemetryModal();

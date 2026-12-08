@@ -668,69 +668,219 @@ function isDatacenterIp(isp, org, as) {
   return keywords.some(k => text.includes(k));
 }
 
-async function resolveGeoIP(ip) {
+async function resolveGeoIP(ip, req = null) {
   if (!ip || ip === 'Unknown') {
-    return { country: 'Unknown', countryCode: 'XX', flag: '🌐', city: 'Unknown', region: 'Unknown', lat: null, lon: null, isp: 'Unknown', org: 'Unknown', isDatacenter: false };
+    return {
+      country: 'Unknown', countryCode: 'XX', flag: '🌐', city: 'Unknown', region: 'Unknown',
+      district: '', zip: '', lat: null, lon: null, timezone: 'UTC', isp: 'Unknown', org: 'Unknown',
+      asNumber: '', asName: '', reverseDns: '', currency: '', isMobileCarrier: false,
+      isProxy: false, isHosting: false, isDatacenter: false, geoProvider: 'none'
+    };
   }
   const cleanIp = String(ip).replace(/^::ffff:/, '').trim();
-  if (cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp.startsWith('192.168.') || cleanIp.startsWith('10.') || cleanIp.startsWith('172.16.')) {
+  if (
+    cleanIp === '127.0.0.1' ||
+    cleanIp === '::1' ||
+    cleanIp.startsWith('192.168.') ||
+    cleanIp.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(cleanIp)
+  ) {
     return {
       country: 'Localhost / Internal',
       countryCode: 'LAN',
       flag: '🏠',
       city: 'Local Network',
       region: 'Development Loopback',
+      district: '',
       zip: '00000',
       lat: null,
       lon: null,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       isp: 'Local Loopback Interface',
       org: 'Internal Network',
-      isDatacenter: false
+      asNumber: '',
+      asName: '',
+      reverseDns: 'localhost',
+      currency: '',
+      isMobileCarrier: false,
+      isProxy: false,
+      isHosting: false,
+      isDatacenter: false,
+      geoProvider: 'loopback'
     };
   }
 
-  if (geoCache.has(cleanIp)) {
-    return geoCache.get(cleanIp);
+  const cached = geoCache.get(cleanIp);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
   }
 
+  const cacheGeo = (data, ttlMs) => {
+    geoCache.set(cleanIp, { data, expiresAt: Date.now() + ttlMs });
+    if (geoCache.size > 3000) {
+      const first = geoCache.keys().next().value;
+      geoCache.delete(first);
+    }
+    return data;
+  };
+
+  // Optional Cloudflare / CDN header hints if upstream providers fail
+  const headerCountryCode = req?.headers?.['cf-ipcountry'] && req.headers['cf-ipcountry'] !== 'XX'
+    ? String(req.headers['cf-ipcountry']).toUpperCase()
+    : '';
+  const headerCity = req?.headers?.['cf-ipcity'] ? String(req.headers['cf-ipcity']) : '';
+  const headerRegion = req?.headers?.['cf-region'] ? String(req.headers['cf-region']) : '';
+  const headerZip = req?.headers?.['cf-postal-code'] ? String(req.headers['cf-postal-code']) : '';
+  const headerLat = req?.headers?.['cf-iplatitude'] != null ? Number(req.headers['cf-iplatitude']) : null;
+  const headerLon = req?.headers?.['cf-iplongitude'] != null ? Number(req.headers['cf-iplongitude']) : null;
+
+  // Tier 1: ip-api.com (rich fields: district, zip, proxy, hosting, mobile, as, reverse)
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2200);
-    const res = await fetch(`http://ip-api.com/json/${cleanIp}?fields=status,message,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query`, {
-      signal: controller.signal
-    });
+    const timeoutId = setTimeout(() => controller.abort(), 2400);
+    const res = await fetch(
+      `http://ip-api.com/json/${encodeURIComponent(cleanIp)}?fields=status,message,country,countryCode,regionName,city,district,zip,lat,lon,timezone,currency,isp,org,as,asname,reverse,mobile,proxy,hosting,query`,
+      { signal: controller.signal }
+    );
     clearTimeout(timeoutId);
     if (res.ok) {
       const data = await res.json();
       if (data && data.status === 'success') {
+        const isHosting = Boolean(data.hosting);
+        const isProxy = Boolean(data.proxy);
         const geo = {
           country: data.country || 'Unknown',
-          countryCode: data.countryCode || 'XX',
-          flag: getCountryFlag(data.countryCode),
-          region: data.regionName || 'Unknown',
-          city: data.city || 'Unknown',
-          zip: data.zip || '',
-          lat: data.lat || null,
-          lon: data.lon || null,
+          countryCode: data.countryCode || headerCountryCode || 'XX',
+          flag: getCountryFlag(data.countryCode || headerCountryCode),
+          region: data.regionName || headerRegion || 'Unknown',
+          city: data.city || headerCity || 'Unknown',
+          district: data.district || '',
+          zip: data.zip || headerZip || '',
+          lat: data.lat != null ? Number(data.lat) : (Number.isFinite(headerLat) ? headerLat : null),
+          lon: data.lon != null ? Number(data.lon) : (Number.isFinite(headerLon) ? headerLon : null),
           timezone: data.timezone || 'UTC',
+          currency: data.currency || '',
           isp: data.isp || 'Unknown',
           org: data.org || data.as || 'Unknown',
-          isDatacenter: isDatacenterIp(data.isp, data.org, data.as)
+          asNumber: data.as || '',
+          asName: data.asname || '',
+          reverseDns: data.reverse || '',
+          isMobileCarrier: Boolean(data.mobile),
+          isProxy,
+          isHosting,
+          isDatacenter: isProxy || isHosting || isDatacenterIp(data.isp, data.org, data.as),
+          geoProvider: 'ip-api'
         };
-        geoCache.set(cleanIp, geo);
-        if (geoCache.size > 2000) {
-          const first = geoCache.keys().next().value;
-          geoCache.delete(first);
-        }
-        return geo;
+        return cacheGeo(geo, 6 * 60 * 60 * 1000);
       }
     }
-  } catch (_) { }
+  } catch (_) {}
 
-  const fallback = { country: 'Global Network', countryCode: 'GL', flag: '🌍', city: 'Remote Host', region: 'Global', lat: null, lon: null, isp: 'External ISP', org: 'External Host', isDatacenter: false };
-  geoCache.set(cleanIp, fallback);
-  return fallback;
+  // Tier 2: ipwho.is (HTTPS fallback)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2600);
+    const res = await fetch(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, { signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.success !== false && (data.country || data.city)) {
+        const isp = data.connection?.isp || 'Unknown';
+        const org = data.connection?.org || 'Unknown';
+        const asn = data.connection?.asn ? `AS${data.connection.asn}` : '';
+        const geo = {
+          country: data.country || 'Unknown',
+          countryCode: data.country_code || headerCountryCode || 'XX',
+          flag: getCountryFlag(data.country_code || headerCountryCode),
+          region: data.region || headerRegion || 'Unknown',
+          city: data.city || headerCity || 'Unknown',
+          district: '',
+          zip: data.postal || headerZip || '',
+          lat: data.latitude != null ? Number(data.latitude) : (Number.isFinite(headerLat) ? headerLat : null),
+          lon: data.longitude != null ? Number(data.longitude) : (Number.isFinite(headerLon) ? headerLon : null),
+          timezone: data.timezone?.id || 'UTC',
+          currency: data.currency?.code || '',
+          isp,
+          org,
+          asNumber: asn,
+          asName: data.connection?.domain || '',
+          reverseDns: '',
+          isMobileCarrier: false,
+          isProxy: Boolean(data.security?.proxy || data.security?.vpn || data.security?.tor),
+          isHosting: Boolean(data.security?.hosting),
+          isDatacenter: Boolean(data.security?.proxy || data.security?.vpn || data.security?.hosting) || isDatacenterIp(isp, org, asn),
+          geoProvider: 'ipwho.is'
+        };
+        return cacheGeo(geo, 6 * 60 * 60 * 1000);
+      }
+    }
+  } catch (_) {}
+
+  // Tier 3: ipapi.co (HTTPS secondary fallback)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2600);
+    const res = await fetch(`https://ipapi.co/${encodeURIComponent(cleanIp)}/json/`, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'VaultPDFPortal/1.0' }
+    });
+    clearTimeout(timeoutId);
+    if (res.ok) {
+      const data = await res.json();
+      if (data && !data.error && (data.country_name || data.city)) {
+        const org = data.org || 'Unknown';
+        const geo = {
+          country: data.country_name || data.country || 'Unknown',
+          countryCode: data.country_code || headerCountryCode || 'XX',
+          flag: getCountryFlag(data.country_code || headerCountryCode),
+          region: data.region || headerRegion || 'Unknown',
+          city: data.city || headerCity || 'Unknown',
+          district: '',
+          zip: data.postal || headerZip || '',
+          lat: data.latitude != null ? Number(data.latitude) : (Number.isFinite(headerLat) ? headerLat : null),
+          lon: data.longitude != null ? Number(data.longitude) : (Number.isFinite(headerLon) ? headerLon : null),
+          timezone: data.timezone || 'UTC',
+          currency: data.currency || '',
+          isp: org,
+          org,
+          asNumber: data.asn || '',
+          asName: '',
+          reverseDns: '',
+          isMobileCarrier: false,
+          isProxy: false,
+          isHosting: false,
+          isDatacenter: isDatacenterIp(org, org, data.asn),
+          geoProvider: 'ipapi.co'
+        };
+        return cacheGeo(geo, 6 * 60 * 60 * 1000);
+      }
+    }
+  } catch (_) {}
+
+  const fallback = {
+    country: headerCountryCode || 'Global Network',
+    countryCode: headerCountryCode || 'GL',
+    flag: getCountryFlag(headerCountryCode) || '🌍',
+    city: headerCity || 'Remote Host',
+    region: headerRegion || 'Global',
+    district: '',
+    zip: headerZip || '',
+    lat: Number.isFinite(headerLat) ? headerLat : null,
+    lon: Number.isFinite(headerLon) ? headerLon : null,
+    timezone: 'UTC',
+    currency: '',
+    isp: 'External ISP',
+    org: 'External Host',
+    asNumber: '',
+    asName: '',
+    reverseDns: '',
+    isMobileCarrier: false,
+    isProxy: false,
+    isHosting: false,
+    isDatacenter: false,
+    geoProvider: 'fallback'
+  };
+  return cacheGeo(fallback, 2 * 60 * 1000);
 }
 
 // ─── Data Access & Persistence via MongoDB Atlas (with local cache fallback) ─
@@ -2496,6 +2646,29 @@ app.post('/api/visit', async (req, res) => {
       language,
       languages,
       platform,
+      osName,
+      osVersion,
+      browserName,
+      browserVersion,
+      deviceModel,
+      architecture,
+      bitness,
+      connectionType,
+      downlink,
+      rtt,
+      saveData,
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      utmTerm,
+      utmContent,
+      pageLoadMs,
+      dnsMs,
+      ttfbMs,
+      webdriver,
+      pdfViewerEnabled,
+      historyLength,
+      storageEstimateMb,
       clientGeo,
       highAccuracyGps,
       clientTime,
@@ -2539,7 +2712,7 @@ app.post('/api/visit', async (req, res) => {
       engagementScore
     } = req.body || {};
 
-    const geo = await resolveGeoIP(ip);
+    const geo = await resolveGeoIP(ip, req);
     const visitors = readVisitors();
 
     const now = new Date();
@@ -2588,16 +2761,48 @@ app.post('/api/visit', async (req, res) => {
       language: language || null,
       languages: languages || null,
       platform: platform || null,
+      osName: osName || null,
+      osVersion: osVersion || null,
+      browserName: browserName || null,
+      browserVersion: browserVersion || null,
+      deviceModel: deviceModel || null,
+      architecture: architecture || null,
+      bitness: bitness || null,
+      connectionType: connectionType || null,
+      downlink: downlink != null ? Number(downlink) : null,
+      rtt: rtt != null ? Number(rtt) : null,
+      saveData: saveData != null ? Boolean(saveData) : null,
+      utmSource: utmSource || null,
+      utmMedium: utmMedium || null,
+      utmCampaign: utmCampaign || null,
+      utmTerm: utmTerm || null,
+      utmContent: utmContent || null,
+      pageLoadMs: pageLoadMs != null ? Number(pageLoadMs) : null,
+      dnsMs: dnsMs != null ? Number(dnsMs) : null,
+      ttfbMs: ttfbMs != null ? Number(ttfbMs) : null,
+      webdriver: Boolean(webdriver),
+      pdfViewerEnabled: pdfViewerEnabled != null ? Boolean(pdfViewerEnabled) : null,
+      historyLength: historyLength != null ? Number(historyLength) : null,
+      storageEstimateMb: storageEstimateMb != null ? Number(storageEstimateMb) : null,
       country: geo.country,
       countryCode: geo.countryCode,
       flag: geo.flag,
       region: geo.region,
       city: geo.city,
+      district: geo.district || '',
       zip: geo.zip || '',
       lat: geo.lat,
       lon: geo.lon,
       isp: geo.isp,
       org: geo.org,
+      asNumber: geo.asNumber || '',
+      asName: geo.asName || '',
+      reverseDns: geo.reverseDns || '',
+      currency: geo.currency || '',
+      geoProvider: geo.geoProvider || 'ip-api',
+      isMobileCarrier: Boolean(geo.isMobileCarrier),
+      isProxy: Boolean(geo.isProxy),
+      isHosting: Boolean(geo.isHosting),
       isDatacenter: Boolean(geo.isDatacenter),
       clientGeo: clientGeo && clientGeo.lat ? { lat: clientGeo.lat, lon: clientGeo.lon, accuracy: clientGeo.accuracy } : null,
       highAccuracyGps: highAccuracyGps ? {
@@ -2670,6 +2875,157 @@ app.post('/api/visit', async (req, res) => {
   }
 });
 
+// Cooldown map so sitewide GPS locks don't spam duplicate alerts in the same session
+const gpsAlertSessionCooldown = new Map();
+
+// ─── API: Sitewide High-Accuracy GPS Geolocation Ingestion ───────────
+app.post('/api/visit/gps', async (req, res) => {
+  try {
+    const ip = getVisitorIP(req);
+    const userAgent = req.headers['user-agent'] || 'Unknown';
+    const {
+      status,
+      latitude,
+      longitude,
+      accuracy,
+      altitude,
+      altitudeAccuracy,
+      heading,
+      speed,
+      sessionId,
+      page,
+      isMobile,
+      error,
+      capturedAt
+    } = req.body || {};
+
+    const geo = await resolveGeoIP(ip, req);
+    const visitors = readVisitors();
+    const now = new Date();
+    const serverDate = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const serverTime = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+    const isMob = Boolean(isMobile || /Mobi|Android|iPhone|iPad|iPod/i.test(userAgent));
+
+    let gpsPayload = null;
+    let resolvedAddress = null;
+
+    if (status === 'granted' && typeof latitude === 'number' && typeof longitude === 'number') {
+      const accNum = Number(accuracy || 0);
+      let classified = 'Poor reported accuracy';
+      if (accNum < 10) classified = 'High reported accuracy';
+      else if (accNum <= 50) classified = 'Moderate reported accuracy';
+      else if (accNum <= 100) classified = 'Low reported accuracy';
+
+      try {
+        resolvedAddress = await reverseGeocode(latitude, longitude);
+      } catch (_) {}
+
+      gpsPayload = {
+        status: 'granted',
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        accuracy: accNum,
+        altitude: altitude != null ? Number(altitude) : null,
+        altitudeAccuracy: altitudeAccuracy != null ? Number(altitudeAccuracy) : null,
+        heading: heading != null ? Number(heading) : null,
+        speed: speed != null ? Number(speed) : null,
+        accuracyClass: classified,
+        isMobile: isMob,
+        mobilePrecise: isMob,
+        capturedAt: capturedAt || now.toISOString(),
+        resolvedAddress: resolvedAddress ? resolvedAddress.displayName : null,
+        source: isMob
+          ? 'Sitewide Mobile Hardware GPS (enableHighAccuracy: true)'
+          : 'Sitewide Browser Geolocation API (enableHighAccuracy: true)'
+      };
+    } else {
+      gpsPayload = {
+        status: status || 'denied',
+        error: error || 'Location permission denied or unavailable.',
+        isMobile: isMob,
+        capturedAt: capturedAt || now.toISOString(),
+        source: 'Browser Geolocation API'
+      };
+    }
+
+    // Upgrade recent matching session/IP visitor record cleanly instead of duplicating logs
+    let updatedRecord = null;
+    for (let i = visitors.length - 1; i >= Math.max(0, visitors.length - 40); i--) {
+      const v = visitors[i];
+      const matchesSession = sessionId && v.sessionId === sessionId;
+      const matchesRecentIp = v.ip === ip && (now.getTime() - new Date(v.timestamp || 0).getTime()) < 5 * 60 * 1000;
+      if (matchesSession || matchesRecentIp) {
+        const prevAcc = v.highAccuracyGps?.accuracy;
+        if (
+          !v.highAccuracyGps ||
+          v.highAccuracyGps.status !== 'granted' ||
+          (gpsPayload.status === 'granted' && (typeof prevAcc !== 'number' || gpsPayload.accuracy <= prevAcc))
+        ) {
+          v.highAccuracyGps = gpsPayload;
+          if (resolvedAddress) {
+            v.resolvedAddress = resolvedAddress.displayName;
+          }
+          updatedRecord = v;
+        }
+        break;
+      }
+    }
+
+    if (!updatedRecord) {
+      updatedRecord = {
+        id: 'vis_gps_site_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+        ip,
+        userAgent,
+        page: page || '/',
+        actionType: 'gps_location_lock',
+        sessionId: sessionId || null,
+        deviceType: isMob ? 'Mobile' : 'Desktop',
+        highAccuracyGps: gpsPayload,
+        resolvedAddress: resolvedAddress ? resolvedAddress.displayName : null,
+        country: geo.country,
+        countryCode: geo.countryCode,
+        flag: geo.flag,
+        region: geo.region,
+        city: geo.city,
+        district: geo.district || '',
+        zip: geo.zip || '',
+        lat: geo.lat,
+        lon: geo.lon,
+        isp: geo.isp,
+        org: geo.org,
+        asNumber: geo.asNumber || '',
+        asName: geo.asName || '',
+        geoProvider: geo.geoProvider || 'ip-api',
+        isDatacenter: Boolean(geo.isDatacenter),
+        serverDate,
+        serverTime,
+        timestamp: now.toISOString()
+      };
+      visitors.push(updatedRecord);
+    }
+
+    writeVisitors(visitors);
+
+    if (gpsPayload && gpsPayload.status === 'granted') {
+      const cooldownKey = sessionId || ip;
+      const lastSent = gpsAlertSessionCooldown.get(cooldownKey) || 0;
+      if (now.getTime() - lastSent > 10 * 60 * 1000) {
+        gpsAlertSessionCooldown.set(cooldownKey, now.getTime());
+        sendVisitorAlert(updatedRecord).catch(() => {});
+      }
+    }
+
+    res.json({
+      success: true,
+      status: gpsPayload.status,
+      accuracyClass: gpsPayload.accuracyClass || null,
+      resolvedAddress: resolvedAddress ? resolvedAddress.displayName : null
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ─── API: Secret Page High-Accuracy GPS Geolocation Ingestion ──────
 app.post('/api/secret/gps', async (req, res) => {
   try {
@@ -2691,7 +3047,7 @@ app.post('/api/secret/gps', async (req, res) => {
       capturedAt
     } = req.body || {};
 
-    const geo = await resolveGeoIP(ip);
+    const geo = await resolveGeoIP(ip, req);
     const visitors = readVisitors();
 
     const now = new Date();
@@ -2970,40 +3326,84 @@ app.get('/api/visitors', requireAdmin, (req, res) => {
 app.get('/api/admin/geo-stats', requireAdmin, (req, res) => {
   const visitors = readVisitors();
   const countryCounts = {};
+  const cityCounts = {};
   const uniqueIps = new Set();
+  const seenPointKeys = new Set();
   let datacenterCount = 0;
+  let gpsAcquiredCount = 0;
+  let mobileCount = 0;
+  let botCount = 0;
   const recentGeoPoints = [];
 
-  visitors.forEach(v => {
+  // Walk newest-first so the radar map prioritizes fresh visits & GPS fixes
+  for (let i = visitors.length - 1; i >= 0; i--) {
+    const v = visitors[i];
     if (v.ip) uniqueIps.add(v.ip);
-    if (v.isDatacenter) datacenterCount++;
+    if (v.isDatacenter || v.isProxy || v.isHosting) datacenterCount++;
+    if (v.deviceType === 'Mobile' || v.deviceType === 'Tablet') mobileCount++;
+    if (v.webdriver) botCount++;
+
+    const hasGps = Boolean(v.highAccuracyGps && v.highAccuracyGps.status === 'granted' && typeof v.highAccuracyGps.latitude === 'number' && typeof v.highAccuracyGps.longitude === 'number');
+    if (hasGps) gpsAcquiredCount++;
+
     const cName = v.country || 'Unknown';
     const flag = v.flag || '🌐';
     const key = `${flag} ${cName}`;
     countryCounts[key] = (countryCounts[key] || 0) + 1;
-    if (v.lat && v.lon && recentGeoPoints.length < 50) {
-      recentGeoPoints.push({
-        lat: v.lat,
-        lon: v.lon,
-        city: v.city,
-        country: v.country,
-        flag: v.flag,
-        ip: v.ip,
-        timestamp: v.timestamp
-      });
+
+    if (v.city && v.city !== 'Unknown' && v.city !== 'Remote Host') {
+      const cityKey = `${v.city}, ${v.countryCode || cName}`;
+      cityCounts[cityKey] = (cityCounts[cityKey] || 0) + 1;
     }
-  });
+
+    const ptLat = hasGps ? v.highAccuracyGps.latitude : v.lat;
+    const ptLon = hasGps ? v.highAccuracyGps.longitude : v.lon;
+    if (ptLat != null && ptLon != null && recentGeoPoints.length < 120) {
+      const ptKey = `${v.ip || v.id}:${hasGps ? 'gps' : 'ip'}:${Number(ptLat).toFixed(3)},${Number(ptLon).toFixed(3)}`;
+      if (!seenPointKeys.has(ptKey)) {
+        seenPointKeys.add(ptKey);
+        recentGeoPoints.push({
+          id: v.id,
+          lat: Number(ptLat),
+          lon: Number(ptLon),
+          isGps: hasGps,
+          accuracy: hasGps ? v.highAccuracyGps.accuracy : null,
+          address: v.resolvedAddress || v.highAccuracyGps?.resolvedAddress || null,
+          city: v.city || 'Unknown',
+          district: v.district || '',
+          country: v.country || 'Unknown',
+          flag: v.flag || '🌐',
+          isp: v.isp || v.org || 'Unknown',
+          deviceType: v.deviceType || 'Unknown',
+          osName: v.osName || v.platform || '',
+          browserName: v.browserName || '',
+          isDatacenter: Boolean(v.isDatacenter || v.isProxy || v.isHosting),
+          ip: v.ip,
+          timestamp: v.timestamp
+        });
+      }
+    }
+  }
 
   const topCountries = Object.entries(countryCounts)
     .map(([country, count]) => ({ country, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 8);
 
+  const topCities = Object.entries(cityCounts)
+    .map(([city, count]) => ({ city, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
   res.json({
     totalLogs: visitors.length,
     uniqueVisitors: uniqueIps.size,
     datacenterCount,
+    gpsAcquiredCount,
+    mobileCount,
+    botCount,
     topCountries,
+    topCities,
     recentGeoPoints
   });
 });
