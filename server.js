@@ -8,6 +8,7 @@ const cookieParser = require('cookie-parser');
 const db = require('./db');
 const cloudStorage = require('./storage');
 const cryptoPdf = require('./cryptoPdf');
+const vdr = require('./vdr');
 
 // In-memory ledger of recent cryptographic PDF download seals (capped at 2000 entries)
 const vaultSealsLedger = new Map();
@@ -287,13 +288,14 @@ app.use((req, res, next) => {
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; " +
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; " +
+    "script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://cdnjs.cloudflare.com; " +
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://cdnjs.cloudflare.com; " +
     "font-src 'self' https://fonts.gstatic.com data:; " +
     "img-src 'self' data: https: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; " +
     "media-src 'self' data: blob:; " +
+    "worker-src 'self' blob: https://cdnjs.cloudflare.com; " +
     "frame-src 'self' blob: data: https://www.google.com https://maps.google.com https://www.openstreetmap.org; " +
-    "connect-src 'self' https://clients5.google.com https://api.mymemory.translated.net https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://unpkg.com; " +
+    "connect-src 'self' https://clients5.google.com https://api.mymemory.translated.net https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://unpkg.com https://cdnjs.cloudflare.com; " +
     "object-src 'self' blob:; " +
     "base-uri 'self'; " +
     "form-action 'self'; " +
@@ -4043,6 +4045,10 @@ app.get('/verify-certificate', (req, res) => {
 
 app.get(['/share', '/share/:token'], (req, res) => {
   res.sendFile('share.html', { root: PUBLIC_DIR });
+});
+
+app.get(['/room', '/room/:slug'], (req, res) => {
+  res.sendFile('room.html', { root: PUBLIC_DIR });
 });
 
 // ─── Contact Inquiry Acknowledgment Dispatcher & Template ──────────────
@@ -8265,6 +8271,22 @@ app.use((err, req, res, next) => {
   });
 });
 
+// ─── Virtual Data Rooms (VDR) & Page-Level Heatmaps ─────────────────
+app.use(vdr.createVdrRouter({
+  requireAdmin,
+  requireUser,
+  getUserSession,
+  isAdmin,
+  locatePdfFileWithCloud,
+  canAccessPdfFile,
+  getVisitorIP,
+  resolveGeoIP,
+  cryptoPdf,
+  recordVaultSeal,
+  readUserDocuments,
+  UPLOADS_DIR
+}));
+
 // ─── Start server with MongoDB Atlas Persistence ────────────────────
 async function startServer() {
   const filePaths = {
@@ -8289,6 +8311,12 @@ async function startServer() {
     await db.initDatabase(filePaths, DEFAULT_SEED_USER, DEFAULT_EMAIL_CONFIG);
   } catch (err) {
     console.warn('⚠️ Warning during database initialization:', err.message);
+  }
+
+  try {
+    await vdr.initVdrStore(DATA_DIR);
+  } catch (err) {
+    console.warn('⚠️ Warning during VDR store initialization:', err.message);
   }
 
   app.listen(PORT, '0.0.0.0', () => {

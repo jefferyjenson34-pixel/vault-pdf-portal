@@ -173,6 +173,7 @@
           <span class="admin-tab-divider" aria-hidden="true"></span>
           <button class="admin-tab" data-tab="visitors">🛰️ Live Tracker &amp; Geo</button>
           <button class="admin-tab" data-tab="analytics">📊 Behavioral Analytics</button>
+          <button class="admin-tab" data-tab="vdr">🗂️ Data Rooms &amp; Heatmaps</button>
           <span class="admin-tab-divider" aria-hidden="true"></span>
           <button class="admin-tab" data-tab="inquiries">✉️ Inquiries <span id="inquiries-badge" style="display:none; background:#ec4899; color:#fff; font-size:0.7rem; padding:2px 7px; border-radius:10px; margin-left:4px;">0</span></button>
           <button class="admin-tab" data-tab="reports">🚩 Reports <span id="reports-badge" style="display:none; background:#ef4444; color:#fff; font-size:0.7rem; padding:2px 7px; border-radius:10px; margin-left:4px;">0</span></button>
@@ -646,6 +647,11 @@
               </table>
             </div>
           </div>
+        </div>
+
+        <!-- Virtual Data Rooms & Page-Level Heatmaps Panel -->
+        <div class="admin-panel" id="panel-vdr">
+          <div id="vdr-admin-root"></div>
         </div>
 
         <!-- Instant Alerts & Security Panel -->
@@ -1130,6 +1136,7 @@
   <div class="toast-container" id="toast-container"></div>
 
   <script src="/js/admin.js?v=2.8.0"></script>
+  <script src="/js/vdr-studio.js?v=1.0.0"></script>
   <script src="/js/tracker.js?v=2.8.0"></script>
 </body>
 </html>

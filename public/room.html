@@ -1,0 +1,1853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vault Virtual Data Room — Secure Document Portal</title>
+  <meta name="description" content="Secure Virtual Data Room with NDA gating, watermarked viewing, and page-level engagement telemetry.">
+  <meta name="robots" content="noindex, nofollow">
+
+  <style>
+    @font-face {
+      font-family: 'Instrument Sans';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('/fonts/instrument-sans-latin-400-normal.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Instrument Sans';
+      font-style: normal;
+      font-weight: 500;
+      font-display: swap;
+      src: url('/fonts/instrument-sans-latin-500-normal.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Instrument Sans';
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url('/fonts/instrument-sans-latin-600-normal.woff2') format('woff2');
+    }
+
+    :root {
+      --vdr-bg: #0f172a;
+      --vdr-bg-elevated: #1e293b;
+      --vdr-glass: rgba(30, 41, 59, 0.78);
+      --vdr-glass-strong: rgba(15, 23, 42, 0.88);
+      --vdr-border: rgba(148, 163, 184, 0.16);
+      --vdr-border-strong: rgba(129, 140, 248, 0.35);
+      --vdr-text: #f8fafc;
+      --vdr-text-muted: #94a3b8;
+      --vdr-text-dim: #64748b;
+      --vdr-indigo: #818cf8;
+      --vdr-indigo-solid: #6366f1;
+      --vdr-indigo-hover: #4f46e5;
+      --vdr-emerald: #10b981;
+      --vdr-emerald-soft: rgba(16, 185, 129, 0.14);
+      --vdr-danger: #f87171;
+      --vdr-danger-soft: rgba(248, 113, 113, 0.14);
+      --vdr-amber: #fbbf24;
+      --vdr-font: 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      --vdr-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --vdr-radius-sm: 8px;
+      --vdr-radius-md: 12px;
+      --vdr-radius-lg: 16px;
+      --vdr-shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background-color: var(--vdr-bg);
+      color: var(--vdr-text);
+      font-family: var(--vdr-font);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+
+    body {
+      background-image:
+        radial-gradient(circle at 12% 10%, rgba(99, 102, 241, 0.16) 0%, transparent 42%),
+        radial-gradient(circle at 88% 85%, rgba(16, 185, 129, 0.10) 0%, transparent 40%);
+      background-attachment: fixed;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+
+    .vdr-hidden {
+      display: none !important;
+    }
+
+    /* ─── Shared Buttons & Inputs ─── */
+    .vdr-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 9px 14px;
+      border-radius: var(--vdr-radius-sm);
+      font-family: var(--vdr-font);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      text-decoration: none;
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.1s ease, opacity 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .vdr-btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .vdr-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .vdr-btn-primary {
+      background: linear-gradient(135deg, var(--vdr-indigo-solid), #4f46e5);
+      color: #ffffff;
+      border-color: rgba(129, 140, 248, 0.45);
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.28);
+    }
+
+    .vdr-btn-primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #4f46e5, #4338ca);
+    }
+
+    .vdr-btn-ghost {
+      background: rgba(15, 23, 42, 0.55);
+      color: var(--vdr-text);
+      border-color: var(--vdr-border);
+    }
+
+    .vdr-btn-ghost:hover:not(:disabled) {
+      background: rgba(30, 41, 59, 0.9);
+      border-color: var(--vdr-border-strong);
+      color: #ffffff;
+    }
+
+    .vdr-btn-emerald {
+      background: rgba(16, 185, 129, 0.14);
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+
+    .vdr-btn-emerald:hover:not(:disabled) {
+      background: rgba(16, 185, 129, 0.24);
+      color: #ffffff;
+    }
+
+    .vdr-btn-icon {
+      padding: 7px 10px;
+      min-width: 34px;
+    }
+
+    .vdr-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--vdr-text-muted);
+      margin-bottom: 6px;
+    }
+
+    .vdr-input {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: var(--vdr-radius-sm);
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--vdr-border);
+      color: var(--vdr-text);
+      font-family: var(--vdr-font);
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .vdr-input::placeholder {
+      color: var(--vdr-text-dim);
+    }
+
+    .vdr-input:focus {
+      border-color: var(--vdr-indigo);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.18);
+    }
+
+    /* ─── Top Navigation Bar ─── */
+    .vdr-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 20px;
+      background: var(--vdr-glass-strong);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--vdr-border);
+    }
+
+    .vdr-topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .vdr-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--vdr-text);
+      flex-shrink: 0;
+    }
+
+    .vdr-shield-box {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, rgba(129, 140, 248, 0.22), rgba(16, 185, 129, 0.16));
+      border: 1px solid rgba(129, 140, 248, 0.35);
+      color: var(--vdr-indigo);
+    }
+
+    .vdr-brand-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+    }
+
+    .vdr-brand-name {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .vdr-brand-sub {
+      font-size: 11px;
+      color: var(--vdr-text-muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .vdr-divider-v {
+      width: 1px;
+      height: 24px;
+      background: var(--vdr-border);
+      flex-shrink: 0;
+    }
+
+    .vdr-room-heading {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--vdr-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 320px;
+    }
+
+    .vdr-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .vdr-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 500;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid var(--vdr-border);
+      color: var(--vdr-text-muted);
+      white-space: nowrap;
+    }
+
+    .vdr-pill-security {
+      background: var(--vdr-emerald-soft);
+      border-color: rgba(16, 185, 129, 0.32);
+      color: #6ee7b7;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .vdr-pill-recipient {
+      border-color: rgba(129, 140, 248, 0.28);
+      color: #c7d2fe;
+    }
+
+    .vdr-pill-page {
+      font-family: var(--vdr-mono);
+      font-size: 12px;
+      color: var(--vdr-text);
+      background: rgba(15, 23, 42, 0.78);
+    }
+
+    .vdr-pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: var(--vdr-emerald);
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+      animation: vdrPulse 2s infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes vdrPulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6); }
+      70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    .vdr-mobile-drawer-btn {
+      display: none;
+    }
+
+    /* ─── Centered Gate & Status Cards ─── */
+    .vdr-center-shell {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 18px 48px;
+    }
+
+    .vdr-glass-card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--vdr-glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--vdr-border);
+      border-radius: var(--vdr-radius-lg);
+      box-shadow: var(--vdr-shadow);
+      padding: 32px;
+    }
+
+    .vdr-loading-card {
+      max-width: 420px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .vdr-spinner {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(148, 163, 184, 0.2);
+      border-top-color: var(--vdr-indigo);
+      animation: vdrSpin 0.8s linear infinite;
+    }
+
+    @keyframes vdrSpin {
+      to { transform: rotate(360deg); }
+    }
+
+    .vdr-state-icon {
+      width: 54px;
+      height: 54px;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 16px;
+    }
+
+    .vdr-state-icon-danger {
+      background: var(--vdr-danger-soft);
+      border: 1px solid rgba(248, 113, 113, 0.35);
+      color: var(--vdr-danger);
+    }
+
+    .vdr-state-icon-indigo {
+      background: rgba(129, 140, 248, 0.14);
+      border: 1px solid rgba(129, 140, 248, 0.35);
+      color: var(--vdr-indigo);
+      margin: 0 0 14px;
+    }
+
+    .vdr-gate-header {
+      margin-bottom: 22px;
+      border-bottom: 1px solid var(--vdr-border);
+      padding-bottom: 18px;
+    }
+
+    .vdr-gate-meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .vdr-doc-count-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(129, 140, 248, 0.15);
+      border: 1px solid rgba(129, 140, 248, 0.32);
+      color: #c7d2fe;
+    }
+
+    .vdr-gate-title {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--vdr-text);
+      margin-bottom: 6px;
+    }
+
+    .vdr-gate-desc {
+      font-size: 14px;
+      color: var(--vdr-text-muted);
+    }
+
+    .vdr-form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .vdr-form-field {
+      margin-bottom: 14px;
+    }
+
+    .vdr-nda-box {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--vdr-border);
+      border-radius: var(--vdr-radius-sm);
+      padding: 14px;
+      max-height: 170px;
+      overflow-y: auto;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      margin-bottom: 12px;
+    }
+
+    .vdr-checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--vdr-text);
+      cursor: pointer;
+      user-select: none;
+      margin-bottom: 18px;
+    }
+
+    .vdr-checkbox-row input[type="checkbox"] {
+      margin-top: 3px;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--vdr-indigo-solid);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .vdr-error-banner {
+      background: var(--vdr-danger-soft);
+      border: 1px solid rgba(248, 113, 113, 0.35);
+      color: #fecaca;
+      padding: 10px 12px;
+      border-radius: var(--vdr-radius-sm);
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+
+    .vdr-audit-box {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid var(--vdr-border);
+      border-radius: var(--vdr-radius-sm);
+      padding: 12px 14px;
+      text-align: left;
+      font-family: var(--vdr-mono);
+      font-size: 12px;
+      color: var(--vdr-text-muted);
+      margin: 16px 0 20px;
+      line-height: 1.7;
+    }
+
+    /* ─── Active Workspace Layout ─── */
+    .vdr-workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 300px minmax(0, 1fr);
+      height: calc(100vh - 59px);
+      min-height: 540px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* Left Sidebar */
+    .vdr-sidebar {
+      background: rgba(15, 23, 42, 0.86);
+      border-right: 1px solid var(--vdr-border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .vdr-sidebar-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--vdr-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .vdr-sidebar-title {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--vdr-text-muted);
+    }
+
+    .vdr-doc-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .vdr-doc-item {
+      width: 100%;
+      text-align: left;
+      background: rgba(30, 41, 59, 0.42);
+      border: 1px solid transparent;
+      border-radius: var(--vdr-radius-md);
+      padding: 11px 12px;
+      color: var(--vdr-text);
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-family: var(--vdr-font);
+    }
+
+    .vdr-doc-item:hover {
+      background: rgba(30, 41, 59, 0.8);
+      border-color: var(--vdr-border);
+    }
+
+    .vdr-doc-item.is-active {
+      background: rgba(99, 102, 241, 0.15);
+      border-color: rgba(129, 140, 248, 0.5);
+    }
+
+    .vdr-doc-item-top {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+
+    .vdr-doc-icon {
+      color: var(--vdr-indigo);
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .vdr-doc-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--vdr-text);
+      word-break: break-word;
+      line-height: 1.35;
+    }
+
+    .vdr-doc-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-left: 25px;
+      font-size: 11.5px;
+      color: var(--vdr-text-muted);
+    }
+
+    .vdr-doc-tags {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .vdr-mini-chip {
+      padding: 1px 7px;
+      border-radius: 9999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: rgba(148, 163, 184, 0.12);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+
+    .vdr-read-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 9999px;
+      white-space: nowrap;
+    }
+
+    .vdr-read-badge.is-unread {
+      background: rgba(100, 116, 139, 0.18);
+      color: var(--vdr-text-muted);
+    }
+
+    .vdr-read-badge.is-reading {
+      background: rgba(129, 140, 248, 0.18);
+      color: #c7d2fe;
+    }
+
+    .vdr-read-badge.is-viewed {
+      background: var(--vdr-emerald-soft);
+      color: #6ee7b7;
+    }
+
+    /* Right PDF Stage */
+    .vdr-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+      background: rgba(15, 23, 42, 0.45);
+    }
+
+    .vdr-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 18px;
+      background: rgba(30, 41, 59, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--vdr-border);
+      flex-wrap: wrap;
+    }
+
+    .vdr-toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .vdr-active-filename {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--vdr-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 340px;
+    }
+
+    .vdr-telemetry-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      background: rgba(16, 185, 129, 0.10);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      color: #6ee7b7;
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .vdr-toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .vdr-zoom-group {
+      display: inline-flex;
+      align-items: center;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid var(--vdr-border);
+      border-radius: var(--vdr-radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .vdr-zoom-group .vdr-btn {
+      border: none;
+      background: transparent;
+      padding: 5px 9px;
+      font-size: 12px;
+    }
+
+    .vdr-zoom-group .vdr-btn:hover:not(:disabled) {
+      background: rgba(129, 140, 248, 0.18);
+    }
+
+    .vdr-zoom-val {
+      font-family: var(--vdr-mono);
+      font-size: 12px;
+      color: var(--vdr-text-muted);
+      padding: 0 6px;
+      min-width: 48px;
+      text-align: center;
+    }
+
+    /* Scrollable PDF Canvas Stage */
+    .vdr-stage-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 24px 20px 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+      scroll-behavior: smooth;
+    }
+
+    .vdr-stage-status {
+      margin: auto;
+      text-align: center;
+      padding: 48px 24px;
+      color: var(--vdr-text-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .vdr-page-card {
+      background: #1e293b;
+      border: 1px solid var(--vdr-border);
+      border-radius: var(--vdr-radius-md);
+      box-shadow: 0 18px 42px rgba(2, 6, 23, 0.55);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      max-width: 100%;
+    }
+
+    .vdr-page-canvas {
+      display: block;
+      background: #ffffff;
+      max-width: 100%;
+      height: auto;
+    }
+
+    .vdr-page-footer {
+      width: 100%;
+      padding: 7px 14px;
+      background: rgba(15, 23, 42, 0.88);
+      border-top: 1px solid var(--vdr-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--vdr-mono);
+      font-size: 11.5px;
+      color: var(--vdr-text-muted);
+    }
+
+    .vdr-fallback-card {
+      width: 100%;
+      max-width: 980px;
+      height: 78vh;
+      min-height: 520px;
+    }
+
+    .vdr-fallback-frame {
+      width: 100%;
+      flex: 1;
+      border: none;
+      background: #ffffff;
+    }
+
+    /* ─── Responsive Mobile & Tablet ─── */
+    @media (max-width: 900px) {
+      .vdr-mobile-drawer-btn {
+        display: inline-flex;
+      }
+
+      .vdr-divider-v,
+      .vdr-pill-recipient {
+        display: none;
+      }
+
+      .vdr-room-heading {
+        max-width: 170px;
+      }
+
+      .vdr-workspace {
+        grid-template-columns: 1fr;
+        height: auto;
+        min-height: calc(100vh - 59px);
+        overflow: visible;
+      }
+
+      .vdr-sidebar {
+        display: none;
+        position: fixed;
+        top: 59px;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 35;
+        border-right: none;
+      }
+
+      .vdr-sidebar.is-open {
+        display: flex;
+      }
+
+      .vdr-stage-scroll {
+        padding: 14px 10px 36px;
+        min-height: 70vh;
+      }
+
+      .vdr-active-filename {
+        max-width: 210px;
+      }
+
+      .vdr-form-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .vdr-glass-card {
+        padding: 22px 18px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Bar -->
+  <header class="vdr-topbar">
+    <div class="vdr-topbar-left">
+      <button type="button" id="btn-mobile-docs" class="vdr-btn vdr-btn-ghost vdr-btn-icon vdr-mobile-drawer-btn vdr-hidden" aria-label="Toggle document list" title="Documents in this Room">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+
+      <a href="/" class="vdr-brand">
+        <div class="vdr-shield-box">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </div>
+        <div class="vdr-brand-text">
+          <span class="vdr-brand-name">Vault</span>
+          <span class="vdr-brand-sub">Virtual Data Room</span>
+        </div>
+      </a>
+
+      <div class="vdr-divider-v vdr-hidden" id="topbar-divider"></div>
+      <div class="vdr-room-heading vdr-hidden" id="topbar-room-title">Data Room</div>
+    </div>
+
+    <div class="vdr-topbar-right">
+      <div class="vdr-pill vdr-pill-security" id="topbar-security-pill">
+        <span class="vdr-pulse-dot"></span>
+        <span id="topbar-security-text">ENCRYPTED VDR</span>
+      </div>
+      <div class="vdr-pill vdr-pill-recipient vdr-hidden" id="topbar-recipient-badge">Viewer</div>
+      <div class="vdr-pill vdr-pill-page vdr-hidden" id="topbar-page-indicator">Page 1 of 1</div>
+    </div>
+  </header>
+
+  <!-- State 1: Loading -->
+  <main id="view-loading" class="vdr-center-shell">
+    <div class="vdr-glass-card vdr-loading-card">
+      <div class="vdr-spinner"></div>
+      <div>
+        <div style="font-size: 16px; font-weight: 600; margin-bottom: 4px;">Verifying Data Room Access</div>
+        <div style="font-size: 13px; color: var(--vdr-text-muted);">Checking security policy and document index...</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- State 2: Revoked / Expired / Error -->
+  <main id="view-expired" class="vdr-center-shell vdr-hidden">
+    <div class="vdr-glass-card" style="text-align: center; max-width: 500px;">
+      <div class="vdr-state-icon vdr-state-icon-danger">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+      </div>
+      <h1 id="expired-title" style="font-size: 21px; font-weight: 600; margin-bottom: 8px;">Access Expired or Revoked</h1>
+      <p id="expired-message" style="font-size: 14px; color: var(--vdr-text-muted);">
+        This Virtual Data Room link is no longer active or has been revoked by the room owner.
+      </p>
+      <div id="expired-audit" class="vdr-audit-box">
+        • Status: Access Denied<br>
+        • Reason: Room expired, revoked, or unavailable
+      </div>
+      <a href="/" class="vdr-btn vdr-btn-primary" style="width: 100%;">Return to Vault Portal</a>
+    </div>
+  </main>
+
+  <!-- State 3: Data Room Access Gate -->
+  <main id="view-gate" class="vdr-center-shell vdr-hidden">
+    <div class="vdr-glass-card">
+      <div class="vdr-gate-header">
+        <div class="vdr-gate-meta-row">
+          <div class="vdr-state-icon vdr-state-icon-indigo" style="margin: 0;">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </div>
+          <span id="gate-doc-count" class="vdr-doc-count-pill">0 Documents</span>
+        </div>
+        <h1 id="gate-room-title" class="vdr-gate-title">Confidential Data Room</h1>
+        <p id="gate-room-desc" class="vdr-gate-desc">Complete verification below to access protected deal documents.</p>
+      </div>
+
+      <form id="gate-form" novalidate>
+        <div class="vdr-form-grid">
+          <div class="vdr-form-field">
+            <label for="gate-name" class="vdr-label">Visitor Full Name</label>
+            <input type="text" id="gate-name" class="vdr-input" placeholder="Alex Morgan" required autocomplete="name">
+          </div>
+          <div class="vdr-form-field">
+            <label for="gate-email" class="vdr-label">Work Email</label>
+            <input type="email" id="gate-email" class="vdr-input" placeholder="alex@firm.com" required autocomplete="email">
+          </div>
+        </div>
+
+        <div id="gate-passcode-wrap" class="vdr-form-field vdr-hidden">
+          <label for="gate-passcode" class="vdr-label">Room Passcode</label>
+          <input type="password" id="gate-passcode" class="vdr-input" placeholder="Enter data room passcode" autocomplete="current-password">
+        </div>
+
+        <div id="gate-nda-wrap" class="vdr-hidden">
+          <label class="vdr-label">Non-Disclosure &amp; Confidentiality Agreement</label>
+          <div id="gate-nda-text" class="vdr-nda-box"></div>
+          <label class="vdr-checkbox-row" for="gate-nda-agree">
+            <input type="checkbox" id="gate-nda-agree">
+            <span>I agree to the Non-Disclosure Terms and consent to logged, watermarked document access.</span>
+          </label>
+        </div>
+
+        <div id="gate-error" class="vdr-error-banner vdr-hidden"></div>
+
+        <button type="submit" id="gate-submit-btn" class="vdr-btn vdr-btn-primary" style="width: 100%; padding: 12px 16px; font-size: 14px;">
+          <span>Enter Virtual Data Room</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </button>
+      </form>
+    </div>
+  </main>
+
+  <!-- State 4: Active Data Room Workspace -->
+  <section id="view-workspace" class="vdr-workspace vdr-hidden" aria-label="Virtual Data Room Workspace">
+    <!-- Left Sidebar -->
+    <aside id="vdr-sidebar" class="vdr-sidebar">
+      <div class="vdr-sidebar-header">
+        <span class="vdr-sidebar-title">Documents in this Room</span>
+        <span id="sidebar-doc-total" class="vdr-mini-chip">0</span>
+      </div>
+      <div id="vdr-doc-list" class="vdr-doc-list"></div>
+    </aside>
+
+    <!-- Main PDF Canvas Stage -->
+    <main class="vdr-main">
+      <div class="vdr-toolbar">
+        <div class="vdr-toolbar-left">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--vdr-indigo); flex-shrink: 0;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span id="toolbar-filename" class="vdr-active-filename">Select a document</span>
+          <span class="vdr-telemetry-pill" id="telemetry-indicator" title="Active page dwell telemetry is being recorded">
+            <span class="vdr-pulse-dot"></span>
+            <span>Tracking page dwell time</span>
+          </span>
+        </div>
+
+        <div class="vdr-toolbar-actions">
+          <div class="vdr-zoom-group" aria-label="Zoom controls">
+            <button type="button" id="btn-zoom-out" class="vdr-btn vdr-btn-ghost" title="Zoom out">−</button>
+            <span id="zoom-readout" class="vdr-zoom-val">100%</span>
+            <button type="button" id="btn-zoom-in" class="vdr-btn vdr-btn-ghost" title="Zoom in">+</button>
+            <button type="button" id="btn-zoom-fit" class="vdr-btn vdr-btn-ghost" title="Fit width">Fit</button>
+          </div>
+
+          <a id="btn-download-pdf" href="#" class="vdr-btn vdr-btn-emerald vdr-hidden" download>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Download Watermarked PDF</span>
+          </a>
+
+          <a id="btn-download-bundle" href="#" class="vdr-btn vdr-btn-ghost vdr-hidden" download>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+            <span>Verifiable Bundle (.zip)</span>
+          </a>
+        </div>
+      </div>
+
+      <div id="vdr-stage-scroll" class="vdr-stage-scroll">
+        <div class="vdr-stage-status">
+          <div class="vdr-spinner"></div>
+          <span>Select a document from the left panel to begin viewing.</span>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- PDF.js & Vault Telemetry -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+  </script>
+  <script src="/js/tracker.js?v=2.8.0"></script>
+
+  <script>
+    (function() {
+      'use strict';
+
+      // ─── Route & Session Identification ───
+      const rawLast = window.location.pathname.split('/').filter(Boolean).pop() || '';
+      const querySlug = new URLSearchParams(window.location.search).get('slug') || '';
+      const slug = (rawLast && rawLast !== 'room' && rawLast !== 'room.html') ? rawLast : querySlug;
+
+      const STORAGE_TOK = 'vdr_tok_' + slug;
+      const STORAGE_EMAIL = 'vdr_email_' + slug;
+      const STORAGE_NAME = 'vdr_name_' + slug;
+      const STORAGE_SID = 'vdr_sid_' + slug;
+
+      function createSessionId() {
+        try {
+          if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+            return window.crypto.randomUUID();
+          }
+        } catch (_) {}
+        return 'vdr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      }
+
+      let vdrSessionId = sessionStorage.getItem(STORAGE_SID);
+      if (!vdrSessionId) {
+        vdrSessionId = createSessionId();
+        sessionStorage.setItem(STORAGE_SID, vdrSessionId);
+      }
+
+      // ─── State ───
+      const state = {
+        room: null,
+        token: sessionStorage.getItem(STORAGE_TOK) || '',
+        viewerEmail: sessionStorage.getItem(STORAGE_EMAIL) || '',
+        viewerName: sessionStorage.getItem(STORAGE_NAME) || '',
+        documents: [],
+        activeDoc: null,
+        pdfDoc: null,
+        totalPages: 0,
+        activePageNumber: 0,
+        zoomMode: 'fit', // 'fit' or 'manual'
+        zoomScale: 1.0,
+        renderGeneration: 0,
+        maxScrollDepthPct: 0,
+        pendingPageDurations: {}, // { [pageNumber]: ms }
+        docReadStatus: {}, // { [docKey]: 'unread' | 'reading' | 'viewed' }
+        observer: null,
+        pageRatios: new Map(),
+        dwellTickerId: null,
+        flushTimerId: null
+      };
+
+      // ─── DOM References ───
+      const viewLoading = document.getElementById('view-loading');
+      const viewExpired = document.getElementById('view-expired');
+      const viewGate = document.getElementById('view-gate');
+      const viewWorkspace = document.getElementById('view-workspace');
+
+      const topbarDivider = document.getElementById('topbar-divider');
+      const topbarRoomTitle = document.getElementById('topbar-room-title');
+      const topbarSecurityText = document.getElementById('topbar-security-text');
+      const topbarRecipientBadge = document.getElementById('topbar-recipient-badge');
+      const topbarPageIndicator = document.getElementById('topbar-page-indicator');
+      const btnMobileDocs = document.getElementById('btn-mobile-docs');
+
+      const expiredTitle = document.getElementById('expired-title');
+      const expiredMessage = document.getElementById('expired-message');
+      const expiredAudit = document.getElementById('expired-audit');
+
+      const gateDocCount = document.getElementById('gate-doc-count');
+      const gateRoomTitle = document.getElementById('gate-room-title');
+      const gateRoomDesc = document.getElementById('gate-room-desc');
+      const gateForm = document.getElementById('gate-form');
+      const gateName = document.getElementById('gate-name');
+      const gateEmail = document.getElementById('gate-email');
+      const gatePasscodeWrap = document.getElementById('gate-passcode-wrap');
+      const gatePasscode = document.getElementById('gate-passcode');
+      const gateNdaWrap = document.getElementById('gate-nda-wrap');
+      const gateNdaText = document.getElementById('gate-nda-text');
+      const gateNdaAgree = document.getElementById('gate-nda-agree');
+      const gateError = document.getElementById('gate-error');
+      const gateSubmitBtn = document.getElementById('gate-submit-btn');
+
+      const sidebarEl = document.getElementById('vdr-sidebar');
+      const sidebarDocTotal = document.getElementById('sidebar-doc-total');
+      const docListEl = document.getElementById('vdr-doc-list');
+      const stageScrollEl = document.getElementById('vdr-stage-scroll');
+
+      const toolbarFilename = document.getElementById('toolbar-filename');
+      const zoomReadout = document.getElementById('zoom-readout');
+      const btnZoomOut = document.getElementById('btn-zoom-out');
+      const btnZoomIn = document.getElementById('btn-zoom-in');
+      const btnZoomFit = document.getElementById('btn-zoom-fit');
+      const btnDownloadPdf = document.getElementById('btn-download-pdf');
+      const btnDownloadBundle = document.getElementById('btn-download-bundle');
+
+      // ─── Helpers ───
+      function showOnlyView(viewName) {
+        viewLoading.classList.toggle('vdr-hidden', viewName !== 'loading');
+        viewExpired.classList.toggle('vdr-hidden', viewName !== 'expired');
+        viewGate.classList.toggle('vdr-hidden', viewName !== 'gate');
+        viewWorkspace.classList.toggle('vdr-hidden', viewName !== 'workspace');
+      }
+
+      function formatBytes(bytes) {
+        if (typeof bytes === 'string' && bytes.trim()) return bytes;
+        const num = Number(bytes);
+        if (!Number.isFinite(num) || num <= 0) return 'PDF';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        const i = Math.min(units.length - 1, Math.floor(Math.log(num) / Math.log(1024)));
+        const val = num / Math.pow(1024, i);
+        return (val >= 10 || i === 0 ? val.toFixed(0) : val.toFixed(1)) + ' ' + units[i];
+      }
+
+      function getDocKey(doc) {
+        if (!doc) return '';
+        return String(doc.docKey || doc.key || doc.id || doc.filename || '');
+      }
+
+      function getDocName(doc) {
+        if (!doc) return 'Document.pdf';
+        return String(doc.originalName || doc.name || doc.title || doc.filename || getDocKey(doc));
+      }
+
+      function buildFileUrl(docKey, download) {
+        const params = new URLSearchParams();
+        if (download) params.set('download', '1');
+        if (state.token) params.set('token', state.token);
+        const qs = params.toString();
+        return `/api/vdr/public/${encodeURIComponent(slug)}/file/${encodeURIComponent(docKey)}${qs ? '?' + qs : ''}`;
+      }
+
+      function showGateError(msg) {
+        gateError.textContent = msg;
+        gateError.classList.remove('vdr-hidden');
+      }
+
+      function clearGateError() {
+        gateError.textContent = '';
+        gateError.classList.add('vdr-hidden');
+      }
+
+      function showExpiredView(title, message, reason) {
+        expiredTitle.textContent = title || 'Access Expired or Revoked';
+        expiredMessage.textContent = message || 'This Virtual Data Room link is no longer active.';
+        expiredAudit.innerHTML = '';
+        const line1 = document.createTextNode('• Status: Link Unavailable');
+        const br = document.createElement('br');
+        const line2 = document.createTextNode('• Reason: ' + (reason || 'Revoked, expired, or invalid room slug'));
+        expiredAudit.appendChild(line1);
+        expiredAudit.appendChild(br);
+        expiredAudit.appendChild(line2);
+        showOnlyView('expired');
+      }
+
+      function updateTopPageIndicator() {
+        if (!state.activeDoc || state.totalPages <= 0) {
+          topbarPageIndicator.classList.add('vdr-hidden');
+          return;
+        }
+        const current = Math.max(1, state.activePageNumber || 1);
+        topbarPageIndicator.textContent = `Page ${current} of ${state.totalPages}`;
+        topbarPageIndicator.classList.remove('vdr-hidden');
+      }
+
+      function updateZoomReadout() {
+        zoomReadout.textContent = Math.round(state.zoomScale * 100) + '%';
+      }
+
+      // ─── Page-Level Heatmap Tracking Engine ───
+      function buildBeaconPayload(pageNumber, durationMs) {
+        return {
+          slug,
+          docKey: getDocKey(state.activeDoc),
+          sessionId: vdrSessionId,
+          token: state.token || undefined,
+          viewerEmail: state.viewerEmail || '',
+          viewerName: state.viewerName || '',
+          pageNumber: Number(pageNumber),
+          totalPages: Math.max(1, Number(state.totalPages) || 1),
+          durationMs: Math.round(durationMs),
+          scrollDepthPct: Math.max(0, Math.min(100, Math.round(state.maxScrollDepthPct || 0))),
+          viewport: `${window.innerWidth}x${window.innerHeight}`
+        };
+      }
+
+      function flushBeacons(options) {
+        const useBeacon = Boolean(options && options.useBeacon);
+        if (!state.activeDoc || !slug) return;
+        const docKey = getDocKey(state.activeDoc);
+        if (!docKey) return;
+
+        const entries = Object.entries(state.pendingPageDurations);
+        if (!entries.length) return;
+
+        for (const [pageStr, ms] of entries) {
+          if (ms < 500) continue;
+          const pageNum = Number(pageStr);
+          if (!Number.isFinite(pageNum) || pageNum < 1) continue;
+
+          // Clear before sending to avoid duplicate reporting
+          delete state.pendingPageDurations[pageStr];
+          const payload = buildBeaconPayload(pageNum, ms);
+          const bodyStr = JSON.stringify(payload);
+
+          if (useBeacon && navigator && typeof navigator.sendBeacon === 'function') {
+            try {
+              const blob = new Blob([bodyStr], { type: 'application/json' });
+              navigator.sendBeacon('/api/vdr/heatmap/beacon', blob);
+              continue;
+            } catch (_) {
+              // Fall through to keepalive fetch
+            }
+          }
+
+          fetch('/api/vdr/heatmap/beacon', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(state.token ? { 'x-vdr-access': state.token } : {})
+            },
+            body: bodyStr,
+            keepalive: true
+          }).catch(() => {});
+        }
+      }
+
+      function startTelemetryLoops() {
+        if (!state.dwellTickerId) {
+          state.dwellTickerId = window.setInterval(() => {
+            if (document.hidden || !state.activeDoc || state.activePageNumber < 1) return;
+            const p = state.activePageNumber;
+            state.pendingPageDurations[p] = (state.pendingPageDurations[p] || 0) + 500;
+
+            const key = getDocKey(state.activeDoc);
+            if (key && state.docReadStatus[key] !== 'viewed') {
+              state.docReadStatus[key] = 'viewed';
+              refreshDocBadge(key);
+            }
+          }, 500);
+        }
+
+        if (!state.flushTimerId) {
+          state.flushTimerId = window.setInterval(() => {
+            flushBeacons({ useBeacon: false });
+          }, 5000);
+        }
+      }
+
+      function setupPageObserver() {
+        if (state.observer) {
+          state.observer.disconnect();
+          state.observer = null;
+        }
+        state.pageRatios.clear();
+
+        const cards = stageScrollEl.querySelectorAll('.vdr-page-card');
+        if (!cards.length) return;
+
+        if (typeof IntersectionObserver !== 'function') {
+          state.activePageNumber = 1;
+          updateTopPageIndicator();
+          return;
+        }
+
+        state.observer = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            const p = Number(entry.target.getAttribute('data-page'));
+            if (!Number.isFinite(p) || p < 1) continue;
+            if (entry.isIntersecting) {
+              state.pageRatios.set(p, entry.intersectionRatio);
+            } else {
+              state.pageRatios.delete(p);
+            }
+          }
+
+          let bestPage = state.activePageNumber || 1;
+          let bestRatio = -1;
+          for (const [p, ratio] of state.pageRatios.entries()) {
+            if (ratio > bestRatio) {
+              bestRatio = ratio;
+              bestPage = p;
+            }
+          }
+          if (bestRatio > 0 && bestPage !== state.activePageNumber) {
+            state.activePageNumber = bestPage;
+            updateTopPageIndicator();
+          }
+        }, {
+          root: stageScrollEl,
+          threshold: [0.35, 0.65]
+        });
+
+        cards.forEach((card) => state.observer.observe(card));
+      }
+
+      stageScrollEl.addEventListener('scroll', () => {
+        const scrollTop = stageScrollEl.scrollTop;
+        const clientHeight = stageScrollEl.clientHeight;
+        const scrollHeight = stageScrollEl.scrollHeight || 1;
+        const pct = Math.min(100, Math.round(((scrollTop + clientHeight) / scrollHeight) * 100));
+        if (pct > state.maxScrollDepthPct) {
+          state.maxScrollDepthPct = pct;
+        }
+      }, { passive: true });
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          flushBeacons({ useBeacon: true });
+        }
+      });
+
+      window.addEventListener('beforeunload', () => {
+        flushBeacons({ useBeacon: true });
+      });
+
+      window.addEventListener('pagehide', () => {
+        flushBeacons({ useBeacon: true });
+      });
+
+      // ─── Sidebar Rendering ───
+      function refreshDocBadge(docKey) {
+        const badge = docListEl.querySelector(`[data-badge-key="${CSS.escape(docKey)}"]`);
+        if (!badge) return;
+        const status = state.docReadStatus[docKey] || 'unread';
+        badge.className = 'vdr-read-badge ' + (
+          status === 'viewed' ? 'is-viewed' : status === 'reading' ? 'is-reading' : 'is-unread'
+        );
+        badge.textContent = status === 'viewed' ? 'Viewed' : status === 'reading' ? 'Reading' : 'Unread';
+      }
+
+      function renderSidebar() {
+        docListEl.innerHTML = '';
+        sidebarDocTotal.textContent = String(state.documents.length);
+
+        if (!state.documents.length) {
+          const empty = document.createElement('div');
+          empty.style.padding = '24px 12px';
+          empty.style.textAlign = 'center';
+          empty.style.fontSize = '13px';
+          empty.style.color = 'var(--vdr-text-muted)';
+          empty.textContent = 'No documents have been uploaded to this room yet.';
+          docListEl.appendChild(empty);
+          return;
+        }
+
+        const activeKey = getDocKey(state.activeDoc);
+
+        state.documents.forEach((doc) => {
+          const docKey = getDocKey(doc);
+          const docName = getDocName(doc);
+          const status = state.docReadStatus[docKey] || 'unread';
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'vdr-doc-item' + (docKey === activeKey ? ' is-active' : '');
+          btn.setAttribute('data-doc-key', docKey);
+
+          const topRow = document.createElement('div');
+          topRow.className = 'vdr-doc-item-top';
+          topRow.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="vdr-doc-icon"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'vdr-doc-name';
+          nameSpan.textContent = docName;
+          topRow.appendChild(nameSpan);
+
+          const metaRow = document.createElement('div');
+          metaRow.className = 'vdr-doc-meta';
+
+          const tagsWrap = document.createElement('div');
+          tagsWrap.className = 'vdr-doc-tags';
+
+          const sizeSpan = document.createElement('span');
+          sizeSpan.textContent = formatBytes(doc.size);
+          tagsWrap.appendChild(sizeSpan);
+
+          if (doc.category) {
+            const catChip = document.createElement('span');
+            catChip.className = 'vdr-mini-chip';
+            catChip.textContent = String(doc.category);
+            tagsWrap.appendChild(catChip);
+          }
+
+          const readBadge = document.createElement('span');
+          readBadge.className = 'vdr-read-badge ' + (
+            status === 'viewed' ? 'is-viewed' : status === 'reading' ? 'is-reading' : 'is-unread'
+          );
+          readBadge.setAttribute('data-badge-key', docKey);
+          readBadge.textContent = status === 'viewed' ? 'Viewed' : status === 'reading' ? 'Reading' : 'Unread';
+
+          metaRow.appendChild(tagsWrap);
+          metaRow.appendChild(readBadge);
+
+          btn.appendChild(topRow);
+          btn.appendChild(metaRow);
+
+          btn.addEventListener('click', () => {
+            sidebarEl.classList.remove('is-open');
+            if (getDocKey(state.activeDoc) !== docKey) {
+              selectDocument(doc);
+            }
+          });
+
+          docListEl.appendChild(btn);
+        });
+      }
+
+      // ─── PDF.js Rendering & Resilient Iframe Fallback ───
+      function renderIframeFallback(fileUrl, gen) {
+        if (gen !== state.renderGeneration) return;
+        stageScrollEl.innerHTML = '';
+
+        const card = document.createElement('div');
+        card.className = 'vdr-page-card vdr-fallback-card';
+        card.setAttribute('data-page', '1');
+
+        const iframe = document.createElement('iframe');
+        iframe.className = 'vdr-fallback-frame';
+        iframe.title = getDocName(state.activeDoc);
+        iframe.src = fileUrl;
+
+        const footer = document.createElement('div');
+        footer.className = 'vdr-page-footer';
+        footer.innerHTML = '<span>Embedded Document View</span><span>Page 1 of 1</span>';
+
+        card.appendChild(iframe);
+        card.appendChild(footer);
+        stageScrollEl.appendChild(card);
+
+        state.totalPages = 1;
+        state.activePageNumber = 1;
+        state.maxScrollDepthPct = Math.max(state.maxScrollDepthPct, 100);
+        updateTopPageIndicator();
+        setupPageObserver();
+      }
+
+      async function renderAllPages(pdfDoc, gen) {
+        if (gen !== state.renderGeneration) return;
+
+        if (state.observer) {
+          state.observer.disconnect();
+          state.observer = null;
+        }
+        stageScrollEl.innerHTML = '';
+
+        const total = pdfDoc.numPages || 1;
+        state.totalPages = total;
+        state.activePageNumber = 1;
+        updateTopPageIndicator();
+
+        const firstPage = await pdfDoc.getPage(1);
+        if (gen !== state.renderGeneration) return;
+
+        if (state.zoomMode === 'fit') {
+          const baseViewport = firstPage.getViewport({ scale: 1.0 });
+          const availableWidth = Math.max(300, stageScrollEl.clientWidth - 48);
+          const fitScale = Math.min(1.65, Math.max(0.55, availableWidth / baseViewport.width));
+          state.zoomScale = Number(fitScale.toFixed(2));
+        }
+        updateZoomReadout();
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        for (let p = 1; p <= total; p++) {
+          if (gen !== state.renderGeneration) return;
+
+          const page = p === 1 ? firstPage : await pdfDoc.getPage(p);
+          if (gen !== state.renderGeneration) return;
+
+          const viewport = page.getViewport({ scale: state.zoomScale });
+
+          const card = document.createElement('div');
+          card.className = 'vdr-page-card';
+          card.setAttribute('data-page', String(p));
+
+          const canvas = document.createElement('canvas');
+          canvas.className = 'vdr-page-canvas';
+          canvas.width = Math.floor(viewport.width * dpr);
+          canvas.height = Math.floor(viewport.height * dpr);
+          canvas.style.width = Math.floor(viewport.width) + 'px';
+          canvas.style.height = Math.floor(viewport.height) + 'px';
+
+          const footer = document.createElement('div');
+          footer.className = 'vdr-page-footer';
+          const leftLabel = document.createElement('span');
+          leftLabel.textContent = getDocName(state.activeDoc);
+          const rightLabel = document.createElement('span');
+          rightLabel.textContent = `Page ${p} of ${total}`;
+          footer.appendChild(leftLabel);
+          footer.appendChild(rightLabel);
+
+          card.appendChild(canvas);
+          card.appendChild(footer);
+          stageScrollEl.appendChild(card);
+
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            await page.render({ canvasContext: ctx, viewport }).promise;
+          }
+        }
+
+        if (gen !== state.renderGeneration) return;
+        setupPageObserver();
+      }
+
+      async function selectDocument(doc) {
+        if (!doc) return;
+
+        // Flush dwell time for previous document before switching
+        flushBeacons({ useBeacon: false });
+
+        state.activeDoc = doc;
+        state.pdfDoc = null;
+        state.totalPages = 0;
+        state.activePageNumber = 0;
+        state.maxScrollDepthPct = 0;
+        state.pendingPageDurations = {};
+        state.zoomMode = 'fit';
+
+        const docKey = getDocKey(doc);
+        if (state.docReadStatus[docKey] !== 'viewed') {
+          state.docReadStatus[docKey] = 'reading';
+        }
+        renderSidebar();
+
+        toolbarFilename.textContent = getDocName(doc);
+        updateTopPageIndicator();
+
+        // Update optional download buttons
+        const allowDownload = Boolean(state.room && state.room.allowDownload === true);
+        if (allowDownload) {
+          btnDownloadPdf.href = buildFileUrl(docKey, true);
+          btnDownloadPdf.setAttribute('download', getDocName(doc));
+          btnDownloadPdf.classList.remove('vdr-hidden');
+
+          btnDownloadBundle.href = `/api/documents/${encodeURIComponent(docKey)}/bundle`;
+          btnDownloadBundle.classList.remove('vdr-hidden');
+        } else {
+          btnDownloadPdf.classList.add('vdr-hidden');
+          btnDownloadBundle.classList.add('vdr-hidden');
+        }
+
+        const gen = ++state.renderGeneration;
+        stageScrollEl.scrollTop = 0;
+        stageScrollEl.innerHTML = `
+          <div class="vdr-stage-status">
+            <div class="vdr-spinner"></div>
+            <span>Decrypting &amp; rendering pages...</span>
+          </div>
+        `;
+
+        const fileUrl = buildFileUrl(docKey, false);
+
+        if (!window.pdfjsLib || typeof window.pdfjsLib.getDocument !== 'function') {
+          renderIframeFallback(fileUrl, gen);
+          return;
+        }
+
+        try {
+          const loadingTask = window.pdfjsLib.getDocument({
+            url: fileUrl,
+            httpHeaders: state.token ? { 'x-vdr-access': state.token } : undefined
+          });
+          const pdfDoc = await loadingTask.promise;
+          if (gen !== state.renderGeneration) return;
+          state.pdfDoc = pdfDoc;
+          await renderAllPages(pdfDoc, gen);
+        } catch (err) {
+          console.warn('PDF.js render failed, falling back to iframe:', err);
+          renderIframeFallback(fileUrl, gen);
+        }
+      }
+
+      // ─── Zoom Controls ───
+      async function applyZoom(nextMode, delta) {
+        if (!state.pdfDoc) return;
+        state.zoomMode = nextMode;
+        if (nextMode === 'manual') {
+          state.zoomScale = Math.min(2.5, Math.max(0.5, Number((state.zoomScale + delta).toFixed(2))));
+        }
+        const gen = ++state.renderGeneration;
+        try {
+          await renderAllPages(state.pdfDoc, gen);
+        } catch (err) {
+          console.warn('Zoom re-render failed:', err);
+        }
+      }
+
+      btnZoomIn.addEventListener('click', () => applyZoom('manual', 0.15));
+      btnZoomOut.addEventListener('click', () => applyZoom('manual', -0.15));
+      btnZoomFit.addEventListener('click', () => applyZoom('fit', 0));
+
+      btnMobileDocs.addEventListener('click', () => {
+        sidebarEl.classList.toggle('is-open');
+      });
+
+      // ─── Workspace Entry ───
+      function enterWorkspace(roomData) {
+        state.room = roomData;
+        state.documents = Array.isArray(roomData.documents) ? roomData.documents : [];
+
+        topbarRoomTitle.textContent = roomData.title || 'Virtual Data Room';
+        topbarRoomTitle.classList.remove('vdr-hidden');
+        topbarDivider.classList.remove('vdr-hidden');
+        btnMobileDocs.classList.remove('vdr-hidden');
+
+        if (roomData.requireNda) {
+          topbarSecurityText.textContent = 'NDA SIGNED • WATERMARKED';
+        } else if (roomData.requiresPasscode) {
+          topbarSecurityText.textContent = 'PASSCODE VERIFIED • VDR';
+        } else {
+          topbarSecurityText.textContent = 'PROTECTED DATA ROOM';
+        }
+
+        const recipientLabel = state.viewerName && state.viewerEmail
+          ? `${state.viewerName} (${state.viewerEmail})`
+          : (state.viewerEmail || state.viewerName || 'Authorized Viewer');
+        topbarRecipientBadge.textContent = recipientLabel;
+        topbarRecipientBadge.classList.remove('vdr-hidden');
+
+        document.title = `${roomData.title || 'Virtual Data Room'} — Vault VDR`;
+
+        showOnlyView('workspace');
+        startTelemetryLoops();
+        renderSidebar();
+
+        if (state.documents.length > 0) {
+          selectDocument(state.documents[0]);
+        } else {
+          stageScrollEl.innerHTML = `
+            <div class="vdr-stage-status">
+              <span>This Virtual Data Room does not contain any documents yet.</span>
+            </div>
+          `;
+        }
+      }
+
+      // ─── Access Gate ───
+      function showAccessGate(roomData) {
+        state.room = roomData;
+        const count = Number.isFinite(roomData.docCount)
+          ? roomData.docCount
+          : (Array.isArray(roomData.documents) ? roomData.documents.length : Number(roomData.documentCount || 0));
+
+        gateDocCount.textContent = `${count} ${count === 1 ? 'Document' : 'Documents'}`;
+        gateRoomTitle.textContent = roomData.title || 'Confidential Data Room';
+        gateRoomDesc.textContent = roomData.description || 'Complete identity verification below to access protected deal documents.';
+
+        topbarRoomTitle.textContent = roomData.title || 'Data Room';
+        topbarRoomTitle.classList.remove('vdr-hidden');
+        topbarDivider.classList.remove('vdr-hidden');
+
+        if (state.viewerName && !gateName.value) gateName.value = state.viewerName;
+        if (state.viewerEmail && !gateEmail.value) gateEmail.value = state.viewerEmail;
+
+        const needsPass = Boolean(roomData.requiresPasscode);
+        const needsNda = Boolean(roomData.requireNda);
+
+        gatePasscodeWrap.classList.toggle('vdr-hidden', !needsPass);
+        gatePasscode.required = needsPass;
+
+        gateNdaWrap.classList.toggle('vdr-hidden', !needsNda);
+        if (needsNda) {
+          gateNdaText.textContent = roomData.ndaText ||
+            'By accessing this Virtual Data Room, you agree to keep all disclosed materials strictly confidential and not copy, redistribute, or share them without explicit written authorization.';
+          gateNdaAgree.checked = false;
+        }
+
+        clearGateError();
+        showOnlyView('gate');
+      }
+
+      gateForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearGateError();
+
+        const viewerName = gateName.value.trim();
+        const viewerEmail = gateEmail.value.trim();
+        const passcode = gatePasscode.value;
+        const ndaAccepted = gateNdaAgree.checked;
+
+        if (!viewerName) {
+          showGateError('Please enter your full name.');
+          gateName.focus();
+          return;
+        }
+        if (!viewerEmail || !viewerEmail.includes('@')) {
+          showGateError('Please enter a valid work email address.');
+          gateEmail.focus();
+          return;
+        }
+        if (state.room && state.room.requiresPasscode && !passcode) {
+          showGateError('Please enter the data room passcode.');
+          gatePasscode.focus();
+          return;
+        }
+        if (state.room && state.room.requireNda && !ndaAccepted) {
+          showGateError('You must agree to the Non-Disclosure Terms to enter this Data Room.');
+          gateNdaAgree.focus();
+          return;
+        }
+
+        gateSubmitBtn.disabled = true;
+        const labelSpan = gateSubmitBtn.querySelector('span');
+        const prevText = labelSpan ? labelSpan.textContent : '';
+        if (labelSpan) labelSpan.textContent = 'Verifying Access...';
+
+        try {
+          const res = await fetch(`/api/vdr/public/${encodeURIComponent(slug)}/unlock`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              visitorName,
+              visitorEmail,
+              passcode: passcode || undefined,
+              ndaAccepted: state.room && state.room.requireNda ? ndaAccepted : true
+            })
+          });
+
+          const data = await res.json().catch(() => ({}));
+
+          if (!res.ok || data.error) {
+            showGateError(data.error || data.message || 'Verification failed. Check your passcode and try again.');
+            return;
+          }
+
+          if (data.revoked || data.expired) {
+            showExpiredView(
+              data.revoked ? 'Data Room Revoked' : 'Data Room Expired',
+              data.message || 'This Data Room is no longer accessible.',
+              data.revoked ? 'Room revoked by owner' : 'Room expiration reached'
+            );
+            return;
+          }
+
+          const tok = data.vdrAccessToken || data.token || data.accessToken || '';
+          if (tok) {
+            state.token = tok;
+            sessionStorage.setItem(STORAGE_TOK, tok);
+          }
+          state.viewerEmail = viewerEmail;
+          state.viewerName = viewerName;
+          sessionStorage.setItem(STORAGE_EMAIL, viewerEmail);
+          sessionStorage.setItem(STORAGE_NAME, viewerName);
+
+          if (data.unlocked && Array.isArray(data.documents)) {
+            enterWorkspace(data);
+          } else {
+            await loadRoom();
+          }
+        } catch (_) {
+          showGateError('Network error while verifying access. Please try again.');
+        } finally {
+          gateSubmitBtn.disabled = false;
+          if (labelSpan) labelSpan.textContent = prevText || 'Enter Virtual Data Room';
+        }
+      });
+
+      // ─── Initial Room Bootstrap ───
+      async function loadRoom() {
+        if (!slug) {
+          showExpiredView('Invalid Data Room Link', 'No data room identifier was found in the URL.', 'Missing room slug');
+          return;
+        }
+
+        showOnlyView('loading');
+
+        try {
+          const headers = {};
+          if (state.token) {
+            headers['x-vdr-access'] = state.token;
+          }
+
+          const res = await fetch(`/api/vdr/public/${encodeURIComponent(slug)}`, { headers });
+          const data = await res.json().catch(() => ({}));
+
+          if (res.status === 404 || res.status === 410 || data.revoked || data.expired || (data.maxViewsReached && !data.unlocked)) {
+            const isRevoked = Boolean(data.revoked);
+            const isExpired = Boolean(data.expired);
+            const isMaxViews = Boolean(data.maxViewsReached);
+            const title = isRevoked
+              ? 'Data Room Revoked'
+              : (isExpired ? 'Data Room Expired' : (isMaxViews ? 'View Limit Reached' : 'Data Room Not Found'));
+            const reason = isRevoked
+              ? 'Access revoked by administrator'
+              : (isExpired
+                ? 'Room link expiration timestamp passed'
+                : (isMaxViews ? 'Maximum allowed views reached' : (data.error || 'Room does not exist')));
+            showExpiredView(title, data.message || data.error, reason);
+            return;
+          }
+
+          if (!res.ok) {
+            showExpiredView('Unable to Load Data Room', data.error || 'An error occurred while loading this room.', `HTTP ${res.status}`);
+            return;
+          }
+
+          if (!data.unlocked) {
+            // Clear stale token if server says still locked
+            if (state.token) {
+              state.token = '';
+              sessionStorage.removeItem(STORAGE_TOK);
+            }
+            showAccessGate(data);
+            return;
+          }
+
+          enterWorkspace(data);
+        } catch (err) {
+          showExpiredView('Connection Error', 'Unable to reach the Vault Data Room server.', err && err.message ? err.message : 'Network failure');
+        }
+      }
+
+      loadRoom();
+    })();
+  </script>
+</body>
+</html>

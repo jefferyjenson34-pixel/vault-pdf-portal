@@ -363,6 +363,9 @@
           }, 150);
         }
         if (tab.getAttribute('data-tab') === 'analytics') loadAnalytics();
+        if (tab.getAttribute('data-tab') === 'vdr' && window.VaultVdrStudio) {
+          window.VaultVdrStudio.initAdmin();
+        }
         if (tab.getAttribute('data-tab') === 'alerts') {
           loadAlertConfig();
           check2FAStatus();
