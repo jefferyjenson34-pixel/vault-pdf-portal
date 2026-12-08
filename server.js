@@ -199,7 +199,9 @@ const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOADS_DIR),
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, uniqueSuffix + '-' + file.originalname);
+    const baseSafe = path.basename(file.originalname || 'document.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const finalName = baseSafe.toLowerCase().endsWith('.pdf') ? baseSafe : `${baseSafe}.pdf`;
+    cb(null, uniqueSuffix + '-' + finalName);
   }
 });
 const upload = multer({
@@ -557,6 +559,19 @@ app.use((req, res, next) => {
   }
 
   return renderFake404(req, res);
+});
+
+// Hydrate public PDFs from R2/S3 on direct /uploads/:filename requests after cold restarts
+app.get('/uploads/:filename', async (req, res, next) => {
+  try {
+    const safeName = path.basename(String(req.params.filename || ''));
+    if (!safeName || !safeName.toLowerCase().endsWith('.pdf')) return next();
+    const localPath = path.join(UPLOADS_DIR, safeName);
+    if (!fs.existsSync(localPath)) {
+      await cloudStorage.downloadPdfIfMissing('public/' + safeName, localPath);
+    }
+  } catch (_) {}
+  next();
 });
 
 app.use(express.static(path.join(__dirname, 'public'), { dotfiles: 'allow' }));
@@ -3693,27 +3708,30 @@ function locatePdfFile(identifier) {
     decoded = decodeURIComponent(identifier);
   } catch (_) {}
 
-  // 1. Check in UPLOADS_DIR (admin & client uploads)
-  let adminPath = path.join(UPLOADS_DIR, identifier);
-  if (!fs.existsSync(adminPath)) {
-    adminPath = path.join(UPLOADS_DIR, decoded);
+  // 1. Check in UPLOADS_DIR (admin & client uploads) with strict directory confinement
+  const uploadsRoot = path.resolve(UPLOADS_DIR) + path.sep;
+  const safeId = path.basename(String(identifier));
+  const safeDecoded = path.basename(String(decoded));
+  let adminPath = path.resolve(UPLOADS_DIR, safeId);
+  if (!adminPath.startsWith(uploadsRoot) || !fs.existsSync(adminPath)) {
+    adminPath = path.resolve(UPLOADS_DIR, safeDecoded);
   }
-  if (!fs.existsSync(adminPath)) {
+  if (!adminPath.startsWith(uploadsRoot) || !fs.existsSync(adminPath)) {
     try {
       const files = fs.readdirSync(UPLOADS_DIR).filter(f => f.endsWith('.pdf'));
       const match = files.find(f =>
-        f === identifier ||
-        f === decoded ||
-        f.replace(/^\d+-\d+-/, '') === identifier ||
-        f.replace(/^\d+-\d+-/, '') === decoded
+        f === safeId ||
+        f === safeDecoded ||
+        f.replace(/^\d+-\d+-/, '') === safeId ||
+        f.replace(/^\d+-\d+-/, '') === safeDecoded
       );
       if (match) {
-        adminPath = path.join(UPLOADS_DIR, match);
+        adminPath = path.resolve(UPLOADS_DIR, match);
       }
     } catch (e) { }
   }
 
-  if (fs.existsSync(adminPath) && fs.statSync(adminPath).isFile()) {
+  if (adminPath.startsWith(uploadsRoot) && fs.existsSync(adminPath) && fs.statSync(adminPath).isFile()) {
     const filename = path.basename(adminPath);
     const originalName = filename.replace(/^\d+-\d+-/, '');
     const stat = fs.statSync(adminPath);
@@ -3940,29 +3958,36 @@ app.get('/api/download/:filename', async (req, res) => {
       }
     }
   }
-  const isoTime = dlNow.toISOString();
-  const rawBuffer = fs.readFileSync(fileInfo.filePath);
-  const sealed = await cryptoPdf.sealAndWatermarkPdf(rawBuffer, {
-    ip,
-    lat,
-    lon,
-    timestamp: isoTime,
-    originalName: fileInfo.originalName,
-    filename: fileInfo.filename
-  });
-  recordVaultSeal(sealed.seal);
+  try {
+    const isoTime = dlNow.toISOString();
+    const rawBuffer = fs.readFileSync(fileInfo.filePath);
+    const sealed = await cryptoPdf.sealAndWatermarkPdf(rawBuffer, {
+      ip,
+      lat,
+      lon,
+      timestamp: isoTime,
+      originalName: fileInfo.originalName,
+      filename: fileInfo.filename
+    });
+    recordVaultSeal(sealed.seal);
 
-  const watermarkValue = `Seal:${sealed.seal.sealId}|IP:${ip}|GPS:${lat},${lon}|Time:${isoTime}|HMAC:${sealed.seal.hmacSignature}`;
+    const watermarkValue = `Seal:${sealed.seal.sealId}|IP:${ip}|GPS:${lat},${lon}|Time:${isoTime}|HMAC:${sealed.seal.hmacSignature}`;
 
-  res.set({
-    'Content-Type': 'application/pdf',
-    'Content-Disposition': `attachment; filename="${encodeURIComponent(fileInfo.originalName)}"`,
-    'Content-Length': sealed.buffer.length,
-    'X-Vault-Watermark': watermarkValue,
-    'X-Vault-Seal-Id': sealed.seal.sealId,
-    'X-Vault-SHA256': sealed.seal.sealedSha256
-  });
-  res.send(sealed.buffer);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${encodeURIComponent(fileInfo.originalName)}"`,
+      'Content-Length': sealed.buffer.length,
+      'X-Vault-Watermark': watermarkValue,
+      'X-Vault-Seal-Id': sealed.seal.sealId,
+      'X-Vault-SHA256': sealed.seal.sealedSha256
+    });
+    res.send(sealed.buffer);
+  } catch (err) {
+    console.error('[PDF Download Error]:', err.message);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to prepare sealed PDF download.' });
+    }
+  }
 });
 
 // ─── Serve RFC 9116 security.txt ───────────────────────────────────
@@ -4200,7 +4225,7 @@ async function dispatchContactAcknowledgment(contact) {
 
 // ─── API: Submit Contact Message (public) ───────────────────────────
 app.post('/api/contact', (req, res) => {
-  const { name, email, subject, message } = req.body;
+  const { name, email, subject, message } = req.body || {};
   if (!name || !email || !message) {
     return res.status(400).json({ error: 'Name, email, and message are required' });
   }
@@ -4453,7 +4478,7 @@ app.post('/api/admin/email-ethereal', requireAdmin, async (req, res) => {
 
 // ─── API: Set Document Category (admin, PROTECTED) ──────────────────
 app.put('/api/pdfs/:filename/category', requireAdmin, (req, res) => {
-  const { category } = req.body;
+  const { category } = req.body || {};
   if (!category) {
     return res.status(400).json({ error: 'Category is required' });
   }
@@ -4949,11 +4974,6 @@ app.post('/api/share/create', async (req, res) => {
   }
 });
 
-// GET /share/:token -> Serves dedicated cyberpunk viewing page
-app.get('/share/:token', (req, res) => {
-  res.sendFile('share.html', { root: PUBLIC_DIR });
-});
-
 // GET /api/share/:token/meta -> Check link status & metadata
 app.get('/api/share/:token/meta', (req, res) => {
   try {
@@ -5137,8 +5157,9 @@ app.get('/api/share/:token/file', async (req, res) => {
     }
 
     const targetDir = link.isPrivate ? PRIVATE_UPLOADS_DIR : UPLOADS_DIR;
-    const filePath = path.join(targetDir, link.filename);
-    const cloudKey = (link.isPrivate ? 'private/' : 'public/') + path.basename(link.filename);
+    const safeShareName = path.basename(String(link.filename || ''));
+    const filePath = path.join(targetDir, safeShareName);
+    const cloudKey = (link.isPrivate ? 'private/' : 'public/') + safeShareName;
     await cloudStorage.downloadPdfIfMissing(cloudKey, filePath);
 
     if (!fs.existsSync(filePath)) {
@@ -5630,7 +5651,7 @@ app.post('/api/auth/resend-otp', (req, res) => {
 
 // GET /api/auth/verify-email (Supports both token link and OTP parameters)
 app.get('/api/auth/verify-email', (req, res) => {
-  const { token, otp, email } = req.query;
+  const { token, otp, email } = req.query || {};
   if (!token && (!email || !otp)) {
     return res.status(400).json({ error: 'Verification token or OTP code is required.' });
   }
@@ -6743,32 +6764,6 @@ async function queryAiWithFailover({ messages, isStreaming = false, onToken = nu
   }
 
   return null;
-}
-
-// Helper: Verify whether requester is authorized to access a located PDF (fixes IDOR on private user docs)
-function canAccessPdfFile(req, fileInfo) {
-  if (!fileInfo) return false;
-  if (!fileInfo.isUserDoc || fileInfo.isPublic) return true;
-  if (isAdmin(req)) return true;
-  const session = getUserSession(req);
-  if (session && fileInfo.userDoc && fileInfo.userDoc.userId === session.userId) {
-    return true;
-  }
-  return false;
-}
-
-// Helper: Stream file cleanly with error handling so missing files never crash Node
-function streamPdfSafely(filePath, res) {
-  const stream = fs.createReadStream(filePath);
-  stream.on('error', (err) => {
-    console.error('[PDF Stream Error]:', err.message);
-    if (!res.headersSent) {
-      res.status(500).send('Failed to stream document.');
-    } else {
-      res.destroy();
-    }
-  });
-  stream.pipe(res);
 }
 
 // ─── Extractive PDF Q&A & Executive Summary Fallback Engine ───────────
@@ -8182,7 +8177,7 @@ app.post('/api/admin/alert-test', requireAdmin, async (req, res) => {
 // ─── API: Reverse Geocoding Lookup (admin) ──────────────────────────
 app.get('/api/admin/reverse-geocode', requireAdmin, async (req, res) => {
   try {
-    const { lat, lon } = req.query;
+    const { lat, lon } = req.query || {};
     if (!lat || !lon) {
       return res.status(400).json({ error: 'lat and lon query parameters are required' });
     }

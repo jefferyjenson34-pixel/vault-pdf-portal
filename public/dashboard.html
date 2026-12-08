@@ -375,7 +375,9 @@
       if (!container) return;
       const toast = document.createElement('div');
       toast.className = 'portal-toast';
-      toast.innerHTML = `<span>${msg}</span>`;
+      const span = document.createElement('span');
+      span.textContent = msg;
+      toast.appendChild(span);
       container.appendChild(toast);
       setTimeout(() => {
         toast.classList.add('toast-out');
@@ -432,17 +434,20 @@
         userDocuments.forEach(doc => {
           const tr = document.createElement('tr');
           const isPrivate = doc.visibility !== 'public';
+          const docKey = doc.storedFilename || doc.id;
+          const safeTitle = doc.originalName || 'document.pdf';
+          const isMaskedCode = !doc.secretCode || doc.revoked || String(doc.secretCode).includes('•');
           const codeDisplay = doc.secretCode ? `
             <div style="display:flex; align-items:center; gap:6px;">
-              <span class="code-badge">${doc.secretCode}</span>
-              <button class="btn-action-sm" onclick="copyCode('${doc.secretCode}')" title="Copy Secret Code">Copy</button>
+              <span class="code-badge">${escapeHtml(doc.secretCode)}</span>
+              ${!isMaskedCode ? `<button type="button" class="btn-action-sm js-copy-code" data-code="${escapeHtml(doc.secretCode)}" title="Copy Secret Code">Copy</button>` : ''}
             </div>
           ` : `<span style="color:var(--text-muted); font-size:0.85rem;">None (Public)</span>`;
 
           tr.innerHTML = `
             <td>
-              <div style="font-weight:600; color:var(--navy-950);">${escapeHtml(doc.originalName)}</div>
-              <div style="font-size:0.75rem; color:var(--text-muted);">${formatSize(doc.size)} &bull; ${doc.category || 'General'}</div>
+              <div style="font-weight:600; color:var(--navy-950);">${escapeHtml(safeTitle)}</div>
+              <div style="font-size:0.75rem; color:var(--text-muted);">${formatSize(doc.size)} &bull; ${escapeHtml(doc.category || 'General')}</div>
             </td>
             <td>
               <span class="visibility-pill ${isPrivate ? 'private' : 'public'}">
@@ -454,30 +459,30 @@
             <td style="font-size:0.82rem; color:var(--text-muted);">${new Date(doc.uploadedAt).toLocaleDateString()}</td>
             <td style="text-align:right;">
               <div style="display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap;">
-                <button class="btn-action-sm" onclick="VaultPdfChat.open('${doc.storedFilename || doc.id}', '${escapeHtml(doc.originalName)}')" title="Chat with Document (AI Analysis)" style="background:rgba(0,240,255,0.12); border-color:rgba(0,240,255,0.35); color:#00f0ff; display:inline-flex; align-items:center; gap:4px;">
+                <button type="button" class="btn-action-sm js-ask-ai" data-doc-key="${escapeHtml(docKey)}" data-doc-title="${escapeHtml(safeTitle)}" title="Chat with Document (AI Analysis)" style="background:rgba(0,240,255,0.12); border-color:rgba(0,240,255,0.35); color:#00f0ff; display:inline-flex; align-items:center; gap:4px;">
                   <span>💬 Ask AI</span>
                 </button>
-                <button class="btn-action-sm" onclick="VaultShareModal.open('${doc.storedFilename || doc.id}', '${escapeHtml(doc.originalName)}')" title="Generate Self-Destructing / Expiring Share Link" style="background:rgba(255,0,85,0.12); border-color:rgba(255,0,85,0.35); color:#ff0055; display:inline-flex; align-items:center; gap:4px;">
+                <button type="button" class="btn-action-sm js-share-doc" data-doc-key="${escapeHtml(docKey)}" data-doc-title="${escapeHtml(safeTitle)}" title="Generate Self-Destructing / Expiring Share Link" style="background:rgba(255,0,85,0.12); border-color:rgba(255,0,85,0.35); color:#ff0055; display:inline-flex; align-items:center; gap:4px;">
                   <span>🔥 Share</span>
                 </button>
-                <button class="btn-action-sm" onclick="listenToDoc('${doc.storedFilename || doc.id}', '${escapeHtml(doc.originalName)}')" title="Listen with Neural Voice Reader" style="background:rgba(99,102,241,0.12); border-color:rgba(124,58,237,0.35); color:#818cf8; display:inline-flex; align-items:center; gap:4px;">
+                <button type="button" class="btn-action-sm js-listen-doc" data-doc-key="${escapeHtml(docKey)}" data-doc-title="${escapeHtml(safeTitle)}" title="Listen with Neural Voice Reader" style="background:rgba(99,102,241,0.12); border-color:rgba(124,58,237,0.35); color:#818cf8; display:inline-flex; align-items:center; gap:4px;">
                   <span>🎙️ Listen</span>
                 </button>
-                <a href="/api/pdf/download-text/${encodeURIComponent(doc.storedFilename || doc.id)}" download="${escapeHtml(doc.originalName.replace(/\.pdf$/i, ''))}.txt" class="btn-action-sm" title="Download Extracted Text (.txt)" style="text-decoration:none; display:inline-flex; align-items:center;">
+                <a href="/api/pdf/download-text/${encodeURIComponent(docKey)}" download="${escapeHtml(safeTitle.replace(/\.pdf$/i, ''))}.txt" class="btn-action-sm" title="Download Extracted Text (.txt)" style="text-decoration:none; display:inline-flex; align-items:center;">
                   Text
                 </a>
-                <a href="/api/pdf/download-audio/${encodeURIComponent(doc.storedFilename || doc.id)}" download="${escapeHtml(doc.originalName.replace(/\.pdf$/i, ''))}.mp3" class="btn-action-sm" title="Download Spoken Audio (.mp3)" style="text-decoration:none; display:inline-flex; align-items:center;">
+                <a href="/api/pdf/download-audio/${encodeURIComponent(docKey)}" download="${escapeHtml(safeTitle.replace(/\.pdf$/i, ''))}.mp3" class="btn-action-sm" title="Download Spoken Audio (.mp3)" style="text-decoration:none; display:inline-flex; align-items:center;">
                   Audio
                 </a>
-                <button class="btn-action-sm" onclick="toggleVisibility('${doc.id}', '${isPrivate ? 'public' : 'private'}')">
+                <button type="button" class="btn-action-sm js-toggle-vis" data-doc-id="${escapeHtml(doc.id)}" data-next-vis="${isPrivate ? 'public' : 'private'}">
                   ${isPrivate ? 'Make Public' : 'Make Private'}
                 </button>
                 ${isPrivate ? `
-                  <button class="btn-action-sm" onclick="regenerateCode('${doc.id}')" title="Generate New Secret Code">
+                  <button type="button" class="btn-action-sm js-regen-code" data-doc-id="${escapeHtml(doc.id)}" title="Generate New Secret Code">
                     Regen Code
                   </button>
                 ` : ''}
-                <button class="btn-action-sm" style="color:#ef4444;" onclick="deleteDoc('${doc.id}')" title="Delete file">
+                <button type="button" class="btn-action-sm js-delete-doc" data-doc-id="${escapeHtml(doc.id)}" style="color:#ef4444;" title="Delete file">
                   Delete
                 </button>
               </div>
@@ -490,6 +495,26 @@
         empty.style.display = 'block';
       }
     }
+
+    document.getElementById('user-docs-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.classList.contains('js-copy-code')) {
+        copyCode(btn.getAttribute('data-code') || '');
+      } else if (btn.classList.contains('js-ask-ai')) {
+        window.VaultPdfChat?.open(btn.getAttribute('data-doc-key'), btn.getAttribute('data-doc-title'));
+      } else if (btn.classList.contains('js-share-doc')) {
+        window.VaultShareModal?.open(btn.getAttribute('data-doc-key'), btn.getAttribute('data-doc-title'));
+      } else if (btn.classList.contains('js-listen-doc')) {
+        listenToDoc(btn.getAttribute('data-doc-key'), btn.getAttribute('data-doc-title'));
+      } else if (btn.classList.contains('js-toggle-vis')) {
+        toggleVisibility(btn.getAttribute('data-doc-id'), btn.getAttribute('data-next-vis'));
+      } else if (btn.classList.contains('js-regen-code')) {
+        regenerateCode(btn.getAttribute('data-doc-id'));
+      } else if (btn.classList.contains('js-delete-doc')) {
+        deleteDoc(btn.getAttribute('data-doc-id'));
+      }
+    });
 
     function formatSize(bytes) {
       if (!bytes) return '0 B';

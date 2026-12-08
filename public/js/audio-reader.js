@@ -1048,7 +1048,7 @@
   const observer = new MutationObserver(() => {
     attachListenButtons();
   });
-  const grid = document.getElementById('document-grid') || document.querySelector('.documents-grid');
+  const grid = document.getElementById('documents-grid') || document.querySelector('.documents-grid');
   if (grid) {
     observer.observe(grid, { childList: true, subtree: true });
   }

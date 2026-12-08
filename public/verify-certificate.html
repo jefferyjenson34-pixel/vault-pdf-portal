@@ -410,7 +410,7 @@
         container.innerHTML = `
           <div style="text-align:center; padding: 40px; color:#7A6A63;">
             <div class="spinner-quantum" style="margin: 0 auto 16px; width:36px; height:36px; border:3px solid #D9D7DC; border-top-color:#4B3832; border-radius:50%; animation:spin 0.8s linear infinite;"></div>
-            <div>Querying Cryptographic Ledger for <strong>${certId}</strong>...</div>
+            <div>Querying Cryptographic Ledger for <strong>${escapeHtml(certId)}</strong>...</div>
           </div>
           <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
         `;
@@ -424,15 +424,24 @@
             return;
           }
 
-          renderSuccess(data.certificate);
+          renderSuccess(Object.assign({}, data.certificate || {}, data));
         } catch (err) {
           renderFailure(certId, err.message || 'Network error communicating with verification server.');
         }
       }
 
       function renderSuccess(cert) {
-        const dateFormatted = new Date(cert.timestamp).toUTCString();
-        const geoInfo = cert.geo ? `${cert.geo.city || ''}, ${cert.geo.country || ''}`.replace(/^, /, '') : 'Internal / Node Network';
+        const rawTs = cert.timestamp || cert.signedAt || cert.createdAt;
+        const parsedDate = rawTs ? new Date(rawTs) : null;
+        const dateFormatted = (parsedDate && !isNaN(parsedDate.getTime())) ? parsedDate.toUTCString() : 'N/A';
+        const geoObj = cert.geo || cert.signerGeo || null;
+        const geoInfo = geoObj ? `${geoObj.city || ''}, ${geoObj.country || ''}`.replace(/^,\s*|,\s*$/g, '') || 'Internal / Node Network' : 'Internal / Node Network';
+        const displayId = cert.id || cert.certificateId || 'CERT-VERIFIED';
+        const docName = cert.documentName || cert.docTitle || cert.docFilename || 'Document.pdf';
+        const signerIp = cert.signerIP || cert.signerIp || 'Unknown';
+        const docHash = cert.documentHash || cert.docHash || 'N/A';
+        const sigHash = cert.signatureHash || cert.sigHash || 'N/A';
+        const sigDataSafe = (typeof cert.signatureData === 'string' && cert.signatureData.startsWith('data:image/')) ? cert.signatureData : '';
 
         container.innerHTML = `
           <div class="verify-badge-banner is-valid">
@@ -444,38 +453,38 @@
               </div>
             </div>
             <div style="font-family:'JetBrains Mono', monospace; font-size:0.85rem; background:#EAF5ED; color:#1A7A38; border:1px solid #1A7A38; padding:4px 10px; border-radius:6px;">
-              ${cert.id}
+              ${escapeHtml(displayId)}
             </div>
           </div>
 
           <div class="cert-audit-grid">
             <div class="audit-card">
               <div class="audit-label">📄 Document Title</div>
-              <div class="audit-val">${escapeHtml(cert.documentName)}</div>
+              <div class="audit-val">${escapeHtml(docName)}</div>
             </div>
             <div class="audit-card">
               <div class="audit-label">👤 Signer Identity</div>
-              <div class="audit-val">${escapeHtml(cert.signerName)} &lt;${escapeHtml(cert.signerEmail)}&gt;</div>
+              <div class="audit-val">${escapeHtml(cert.signerName || 'Signer')} &lt;${escapeHtml(cert.signerEmail || '')}&gt;</div>
             </div>
             <div class="audit-card">
               <div class="audit-label">🕒 Timestamp (UTC)</div>
-              <div class="audit-val">${dateFormatted}</div>
+              <div class="audit-val">${escapeHtml(dateFormatted)}</div>
             </div>
             <div class="audit-card">
               <div class="audit-label">🌐 Signer IP &amp; Geolocation</div>
-              <div class="audit-val">${cert.signerIP} (${geoInfo})</div>
+              <div class="audit-val">${escapeHtml(signerIp)} (${escapeHtml(geoInfo)})</div>
             </div>
             <div class="audit-card" style="grid-column: 1 / -1;">
               <div class="audit-label">🔐 Document SHA-256 Digest</div>
-              <div class="audit-val mono">${cert.documentHash}</div>
+              <div class="audit-val mono">${escapeHtml(docHash)}</div>
             </div>
             <div class="audit-card" style="grid-column: 1 / -1;">
               <div class="audit-label">🖋️ Signature Cryptographic Digest</div>
-              <div class="audit-val mono">${cert.signatureHash}</div>
+              <div class="audit-val mono">${escapeHtml(sigHash)}</div>
             </div>
             <div class="audit-card">
               <div class="audit-label">⚙️ Signing Method</div>
-              <div class="audit-val" style="text-transform: capitalize;">${cert.signatureType} Signature</div>
+              <div class="audit-val" style="text-transform: capitalize;">${escapeHtml(cert.signatureType || 'digital')} Signature</div>
             </div>
             <div class="audit-card">
               <div class="audit-label">🛡️ Verification Protocol</div>
@@ -483,12 +492,12 @@
             </div>
           </div>
 
-          ${cert.signatureData ? `
+          ${sigDataSafe ? `
           <!-- Signature Render -->
           <div class="audit-card" style="text-align: center;">
             <div class="audit-label" style="justify-content:center;">Recorded Digital Signature</div>
             <div class="sig-preview-card">
-              <img src="${cert.signatureData}" alt="Signer Digital Signature">
+              <img src="${escapeHtml(sigDataSafe)}" alt="Signer Digital Signature">
             </div>
           </div>
           ` : ''}
